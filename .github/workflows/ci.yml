@@ -1,0 +1,24 @@
+# CI for the MCP server: builds the sibling SDK, then typecheck, lint, test and build.
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: mcp-server }
+      - uses: actions/checkout@v4
+        with: { repository: vmarea/sdks, path: sdks }
+      - uses: pnpm/action-setup@v4
+        with: { version: 12 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: pnpm install && pnpm build
+        working-directory: sdks
+      - run: pnpm install
+        working-directory: mcp-server
+      - run: pnpm typecheck && pnpm lint && pnpm test && pnpm build
+        working-directory: mcp-server
