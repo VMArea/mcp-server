@@ -51,7 +51,3 @@ The end-to-end tests start a real MCP client against `dist/cli.js` over stdio an
 ## Releasing
 
 Push a tag `vX.Y.Z` that equals the version in `package.json`. `.github/workflows/release.yml` tests, builds and publishes `@vmarea/mcp` with npm trusted publishing; no token is stored. `@vmarea/sdk` must be on npm first.
-
-Trusted publishing can only be set on a package that already exists, so the first version of `@vmarea/mcp` is published by hand (`npm publish --access public` from a maintainer account with 2FA). Then run `npm trust github @vmarea/mcp --file release.yml --repo VMArea/mcp-server --env npm --allow-publish` (npm 11.15 or newer), or set the same fields under the package's Settings, Trusted publishing. Without `--allow-publish` the workflow's `npm publish` is refused. Create the `npm` environment in the repository settings.
-
-The official MCP registry checks `mcpName` in the published `package.json` against the server name in `server.json`. `com.vmarea/mcp` is a domain-based name: `mcp-publisher login dns` needs a TXT record on the apex of vmarea.com.
