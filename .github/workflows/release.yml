@@ -10,10 +10,10 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Tag must match the package version
         run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with: { node-version: 24 }
       - name: Install against the published SDK, not the local link
         run: |
@@ -21,7 +21,7 @@ jobs:
           npm install --no-audit --no-fund
       - run: npm run typecheck && npm run lint && npm test && npm run build
       - run: npm pack --pack-destination "$RUNNER_TEMP/npm"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: npm-package, path: "${{ runner.temp }}/npm/*.tgz", if-no-files-found: error }
   publish:
     needs: build
@@ -31,8 +31,8 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/setup-node@v4
-        with: { node-version: 24, registry-url: "https://registry.npmjs.org" }
-      - uses: actions/download-artifact@v4
+      - uses: actions/setup-node@v7
+        with: { node-version: 24, registry-url: "https://registry.npmjs.org", package-manager-cache: false }
+      - uses: actions/download-artifact@v8
         with: { name: npm-package, path: package }
       - run: npm publish package/*.tgz --access public --provenance

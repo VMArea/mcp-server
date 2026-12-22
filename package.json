@@ -1,5 +1,6 @@
 {
   "name": "@vmarea/mcp",
+  "mcpName": "com.vmarea/mcp",
   "version": "0.1.0",
   "description": "MCP server for VMArea: run code in sandboxes, check CI, manage cloud servers and read the balance from any MCP client.",
   "license": "Apache-2.0",
@@ -50,7 +51,7 @@
     "type": "git",
     "url": "git+https://github.com/VMArea/mcp-server.git"
   },
-  "homepage": "https://vmarea.com/docs",
+  "homepage": "https://docs.vmarea.com",
   "bugs": {
     "url": "https://github.com/VMArea/mcp-server/issues"
   },
