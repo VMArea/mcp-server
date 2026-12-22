@@ -1,12 +1,17 @@
-# CI for the MCP server: builds the sibling SDK, then typecheck, lint, test and build.
+# CI for the MCP server: builds the sibling SDK, then typecheck, lint, test and build on Node 20 and 22.
 name: ci
 on:
   push:
     branches: [main]
   pull_request:
+permissions:
+  contents: read
 jobs:
   check:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: [20, 22]
     steps:
       - uses: actions/checkout@v4
         with: { path: mcp-server }
@@ -15,7 +20,7 @@ jobs:
       - uses: pnpm/action-setup@v4
         with: { version: 12 }
       - uses: actions/setup-node@v4
-        with: { node-version: 22 }
+        with: { node-version: "${{ matrix.node }}" }
       - run: pnpm install && pnpm build
         working-directory: sdks
       - run: pnpm install

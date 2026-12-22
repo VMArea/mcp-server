@@ -1,28 +1,39 @@
 #!/usr/bin/env node
-// CLI entry: `vmarea-mcp` runs stdio; `vmarea-mcp --http [--port N]` runs streamable HTTP with per-request bearer keys.
+// CLI entry: `vmarea-mcp` runs stdio; `vmarea-mcp --http [--port N] [--host H]` runs streamable HTTP where every request brings its own bearer key.
 import { VMArea } from "@vmarea/sdk";
 import { runHttp, runStdio } from "./server.js";
 
-const allowAll = process.env["VMAREA_MCP_ALLOW_ALL"] === "1";
+const flag = (name: string): boolean => process.env[name] === "1";
 const args = process.argv.slice(2);
+const arg = (name: string): string | undefined => {
+  const i = args.indexOf(name);
+  return i >= 0 ? args[i + 1] : undefined;
+};
+const tools = { allowAll: flag("VMAREA_MCP_ALLOW_ALL"), readOnly: flag("VMAREA_MCP_READ_ONLY") };
+const baseUrl = process.env["VMAREA_API_URL"];
+
+if (args.includes("--help") || args.includes("-h")) {
+  console.error("vmarea-mcp [--http [--port N] [--host H]]\nEnvironment: VMAREA_API_KEY, VMAREA_API_URL, VMAREA_MCP_READ_ONLY=1, VMAREA_MCP_ALLOW_ALL=1, VMAREA_MCP_ALLOWED_ORIGINS, VMAREA_MCP_HTTP_USE_ENV_KEY=1");
+  process.exit(0);
+}
 
 if (args.includes("--http")) {
-  const i = args.indexOf("--port");
-  const port = i >= 0 ? Number(args[i + 1]) : Number(process.env["PORT"] ?? 3333);
-  const fallback = process.env["VMAREA_API_KEY"];
+  const port = Number(arg("--port") ?? process.env["PORT"] ?? 3333);
+  const host = arg("--host") ?? "127.0.0.1";
+  const envKey = flag("VMAREA_MCP_HTTP_USE_ENV_KEY") ? process.env["VMAREA_API_KEY"] : undefined;
   await runHttp(
     (auth) => {
-      const key = auth?.replace(/^Bearer\s+/i, "") || fallback;
-      if (!key) throw new Error("Missing Authorization: Bearer <VMAREA_API_KEY>");
-      return new VMArea({ apiKey: key });
+      const key = auth?.match(/^Bearer\s+(\S+)$/i)?.[1] ?? envKey;
+      if (!key) throw new Error("missing key");
+      return new VMArea({ apiKey: key, ...(baseUrl ? { baseUrl } : {}) });
     },
-    { allowAll, port },
+    { ...tools, port, host, allowedOrigins: (process.env["VMAREA_MCP_ALLOWED_ORIGINS"] ?? "").split(",").filter(Boolean) },
   );
-  console.error(`vmarea-mcp listening on :${port}/mcp`);
+  console.error(`vmarea-mcp listening on http://${host}:${port}/mcp`);
 } else {
   if (!process.env["VMAREA_API_KEY"]) {
     console.error("VMAREA_API_KEY is not set");
     process.exit(1);
   }
-  await runStdio(new VMArea(), { allowAll });
+  await runStdio(new VMArea({ ...(baseUrl ? { baseUrl } : {}) }), tools);
 }

@@ -1,24 +1,35 @@
 {
   "name": "@vmarea/mcp",
   "version": "0.1.0",
-  "description": "MCP server for VMArea: sandboxes, CI, servers and account balance for AI agents.",
+  "description": "MCP server for VMArea: run code in sandboxes, check CI, manage cloud servers and read the balance from any MCP client.",
   "license": "Apache-2.0",
   "type": "module",
-  "bin": { "vmarea-mcp": "./dist/cli.js" },
+  "bin": {
+    "vmarea-mcp": "./dist/cli.js"
+  },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
-  "files": ["dist"],
-  "engines": { "node": ">=18" },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "NOTICE",
+    "CHANGELOG.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src test",
-    "test": "vitest run"
+    "test": "vitest run",
+    "prepack": "pnpm build"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.12.0",
-    "@vmarea/sdk": "file:../sdks/packages/typescript",
-    "zod": "^3.24.0"
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "@vmarea/sdk": "^0.1.0",
+    "zod": "^3.25.0"
   },
   "devDependencies": {
     "@eslint/js": "^9.0.0",
@@ -27,5 +38,30 @@
     "typescript": "^5.6.0",
     "typescript-eslint": "^8.0.0",
     "vitest": "^2.1.0"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "vmarea",
+    "sandbox",
+    "ai-agents"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vmarea/mcp-server.git"
+  },
+  "homepage": "https://vmarea.com/docs",
+  "bugs": {
+    "url": "https://github.com/vmarea/mcp-server/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
   }
 }

@@ -1,119 +1,174 @@
-// Tests the MCP tools end to end over an in-memory transport with a mocked SDK, plus the HTTP transport.
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { NotFoundError } from "@vmarea/sdk";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { type Sdk, createMcpServer, runHttp } from "../src/index.js";
+// Tool definitions and behaviour with a mock SDK over an in-memory MCP connection: schemas, annotations, error results, confirmation and read-only mode.
+import { VMAreaError } from "@vmarea/sdk";
+import { describe, expect, it, vi } from "vitest";
+import { connect, text } from "./helpers.js";
 
-function mockSdk() {
-  return {
-    sandboxes: {
-      create: vi.fn(async () => ({ id: "sb1", status: "running", previewUrlTemplate: "https://{port}-sb1.vmarea.app", hourlyRate: { currency: "USD", amount: "0.1" } })),
-      list: vi.fn(async () => ({ data: [{ id: "sb1" }], nextCursor: null })),
-      get: vi.fn(async () => ({ id: "sb1", metadata: { source: "mcp" }, previewUrlTemplate: "https://{port}-sb1.vmarea.app" })),
-      exec: vi.fn(async () => ({ exitCode: 0, stdout: "4\n", stderr: "", truncated: false, durationMs: 3 })),
-      writeFile: vi.fn(async () => undefined),
-      readFile: vi.fn(async () => new TextEncoder().encode("hello")),
-      listFiles: vi.fn(async () => ({ entries: [{ name: "a" }] })),
-      ports: vi.fn(async () => ({ ports: [{ port: 8000, url: "u", public: true }] })),
-      previewUrl: (s: { previewUrlTemplate: string }, p: number) => s.previewUrlTemplate.replace("{port}", String(p)),
-      pause: vi.fn(async () => ({ id: "sb1", status: "paused" })),
-      resume: vi.fn(async () => ({ id: "sb1", status: "running" })),
-      kill: vi.fn(async () => undefined),
-    },
-    ci: { listJobs: vi.fn(async () => ({ data: [{ id: "j1" }], nextCursor: null })), usage: vi.fn(async () => ({ total: 1 })) },
-    vms: {
-      list: vi.fn(async () => ({ data: [{ id: "v1" }], nextCursor: null })),
-      create: vi.fn(async () => ({ vm: { id: "v2" } })),
-      start: vi.fn(async () => ({ vm: { id: "v1" } })),
-      stop: vi.fn(async () => ({ vm: { id: "v1" } })),
-      restart: vi.fn(async () => ({ vm: { id: "v1" } })),
-    },
-    billing: { account: vi.fn(async () => ({ available: { amountMinor: "500", currency: "USD" } })) },
-  };
-}
+const sandbox = { id: "sbx1", status: "running", metadata: { source: "mcp" }, previewUrlTemplate: "https://{port}-sbx1.vmarea.app", hourlyRate: { currency: "USD", amount: "0.12" }, agentToken: "tok-secret" };
+const apiError = (status: number, code: string, message: string) => Object.assign(new VMAreaError(message), { status, code, requestId: "req_9" });
 
-async function connect(sdk: ReturnType<typeof mockSdk>, allowAll = false) {
-  const server = createMcpServer(sdk as unknown as Sdk, { allowAll });
-  const client = new Client({ name: "t", version: "0" });
-  const [a, b] = InMemoryTransport.createLinkedPair();
-  await Promise.all([server.connect(a), client.connect(b)]);
-  return client;
-}
-
-const text = (r: unknown) => ((r as { content: { text: string }[] }).content[0]?.text ?? "");
-
-describe("tools", () => {
-  it("lists all tools without supplier names", async () => {
-    const c = await connect(mockSdk());
-    const { tools } = await c.listTools();
-    expect(tools.map((t) => t.name)).toEqual(expect.arrayContaining(["sandbox_create", "sandbox_exec", "vm_power", "account_balance", "ci_usage", "sandbox_preview_url"]));
-    expect(JSON.stringify(tools)).not.toMatch(new RegExp(["prox" + "mox", "fire" + "cracker", "e2" + "b", "z" + "fs"].join("|"), "i"));
+describe("tool list", () => {
+  it("has unique valid names, titles, input and output schemas and honest annotations", async () => {
+    const { client } = await connect({});
+    const { tools } = await client.listTools();
+    const names = tools.map((t) => t.name);
+    expect(new Set(names).size).toBe(names.length);
+    for (const t of tools) {
+      expect(t.name).toMatch(/^[A-Za-z0-9_.-]{1,128}$/);
+      expect(t.title).toBeTruthy();
+      expect(t.description!.length).toBeGreaterThan(20);
+      expect(t.inputSchema.type).toBe("object");
+      expect(t.outputSchema?.type).toBe("object");
+      expect(t.annotations?.readOnlyHint).toBeDefined();
+      expect(t.annotations?.openWorldHint).toBeDefined();
+    }
+    const by = Object.fromEntries(tools.map((t) => [t.name, t.annotations!]));
+    for (const read of ["sandbox_list", "sandbox_get", "sandbox_file_read", "sandbox_file_list", "sandbox_preview_url", "template_list", "ci_jobs_list", "ci_usage", "vm_list", "vm_get", "vm_catalog", "account_balance"]) {
+      expect(by[read]!.readOnlyHint, read).toBe(true);
+    }
+    for (const mutating of ["sandbox_create", "sandbox_exec", "sandbox_file_write", "sandbox_set_timeout", "sandbox_pause", "sandbox_resume", "sandbox_kill", "vm_create", "vm_power"]) {
+      expect(by[mutating]!.readOnlyHint, mutating).toBe(false);
+    }
+    for (const destructive of ["sandbox_kill", "sandbox_exec", "sandbox_file_write", "vm_power"]) expect(by[destructive]!.destructiveHint, destructive).toBe(true);
+    expect(by["sandbox_create"]!.destructiveHint).toBe(false);
+    expect(by["sandbox_kill"]!.idempotentHint).toBe(true);
+    expect(by["sandbox_exec"]!.openWorldHint).toBe(true);
   });
 
-  it("creates with safety defaults", async () => {
-    const sdk = mockSdk();
-    const c = await connect(sdk);
-    await c.callTool({ name: "sandbox_create", arguments: { template: "python" } });
-    expect(sdk.sandboxes.create).toHaveBeenCalledWith({ template: "python", timeoutSeconds: 600, metadata: { source: "mcp" } });
+  it("read-only mode registers no mutating tool", async () => {
+    const { client } = await connect({}, { readOnly: true });
+    const { tools } = await client.listTools();
+    expect(tools.length).toBeGreaterThan(5);
+    expect(tools.every((t) => t.annotations?.readOnlyHint === true)).toBe(true);
+    expect(tools.map((t) => t.name)).not.toContain("sandbox_kill");
   });
 
-  it("execs, writes and reads", async () => {
-    const sdk = mockSdk();
-    const c = await connect(sdk);
-    expect(JSON.parse(text(await c.callTool({ name: "sandbox_exec", arguments: { id: "sb1", cmd: "echo 4" } }))).stdout).toBe("4\n");
-    await c.callTool({ name: "sandbox_file_write", arguments: { id: "sb1", path: "/a", content: "x" } });
-    expect(sdk.sandboxes.writeFile).toHaveBeenCalledWith("sb1", "/a", "x");
-    expect(text(await c.callTool({ name: "sandbox_file_read", arguments: { id: "sb1", path: "/a" } }))).toBe("hello");
-  });
-
-  it("builds preview URLs", async () => {
-    const c = await connect(mockSdk());
-    expect(JSON.parse(text(await c.callTool({ name: "sandbox_preview_url", arguments: { id: "sb1", port: 8000 } }))).url).toBe("https://8000-sb1.vmarea.app");
-  });
-
-  it("refuses to kill foreign sandboxes unless allowed", async () => {
-    const sdk = mockSdk();
-    sdk.sandboxes.get.mockResolvedValue({ id: "sb9", metadata: { source: "other" }, previewUrlTemplate: "" });
-    const r = await (await connect(sdk)).callTool({ name: "sandbox_kill", arguments: { id: "sb9" } });
-    expect(r.isError).toBe(true);
-    expect(sdk.sandboxes.kill).not.toHaveBeenCalled();
-    await (await connect(sdk, true)).callTool({ name: "sandbox_kill", arguments: { id: "sb9" } });
-    expect(sdk.sandboxes.kill).toHaveBeenCalledWith("sb9");
-  });
-
-  it("routes VM power actions and reads balance", async () => {
-    const sdk = mockSdk();
-    const c = await connect(sdk);
-    await c.callTool({ name: "vm_power", arguments: { id: "v1", action: "restart" } });
-    expect(sdk.vms.restart).toHaveBeenCalledWith("v1");
-    expect(JSON.parse(text(await c.callTool({ name: "account_balance", arguments: {} }))).available.amountMinor).toBe("500");
-  });
-
-  it("returns SDK errors as tool errors", async () => {
-    const sdk = mockSdk();
-    sdk.sandboxes.exec.mockRejectedValue(new NotFoundError(404, { error: { code: "sandbox_not_found", message: "gone", requestId: "r1" } }));
-    const r = await (await connect(sdk)).callTool({ name: "sandbox_exec", arguments: { id: "x", cmd: "ls" } });
-    expect(r.isError).toBe(true);
-    expect(text(r)).toContain("sandbox_not_found");
+  it("is listed in a deterministic order", async () => {
+    const a = (await (await connect({})).client.listTools()).tools.map((t) => t.name);
+    const b = (await (await connect({})).client.listTools()).tools.map((t) => t.name);
+    expect(a).toEqual(b);
   });
 });
 
-describe("http transport", () => {
-  let http: import("node:http").Server | undefined;
-  afterEach(() => http?.close());
+describe("results", () => {
+  it("returns structured content and the same JSON as text, without the agent token", async () => {
+    const create = vi.fn().mockResolvedValue(sandbox);
+    const { client } = await connect({ sandboxes: { create } as never });
+    const r = await client.callTool({ name: "sandbox_create", arguments: { template: "base" } });
+    expect(r.isError).toBeFalsy();
+    expect(r.structuredContent).toMatchObject({ id: "sbx1", status: "running" });
+    expect(JSON.parse(text(r))).toEqual(r.structuredContent);
+    expect(text(r)).not.toContain("tok-secret");
+    expect(JSON.stringify(r)).not.toContain("tok-secret");
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ timeoutSeconds: 600, metadata: { source: "mcp" } }));
+  });
 
-  it("serves tools at /mcp and rejects a missing key", async () => {
-    http = await runHttp((auth) => {
-      if (!auth) throw new Error("no key");
-      return mockSdk() as unknown as Sdk;
-    }, { port: 0 });
-    const port = (http.address() as { port: number }).port;
-    expect((await fetch(`http://127.0.0.1:${port}/mcp`, { method: "POST" })).status).toBe(401);
-    const c = new Client({ name: "t", version: "0" });
-    await c.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), { requestInit: { headers: { Authorization: "Bearer k" } } }));
-    expect(text(await c.callTool({ name: "account_balance", arguments: {} }))).toContain("500");
-    await c.close();
+  it("rejects invalid input as a protocol-level error before calling the SDK", async () => {
+    const create = vi.fn();
+    const { client } = await connect({ sandboxes: { create } as never });
+    const r = await client.callTool({ name: "sandbox_create", arguments: { vcpu: 99 } }).catch((e: unknown) => e);
+    expect(create).not.toHaveBeenCalled();
+    expect((r as { isError?: boolean }).isError === true || r instanceof Error).toBe(true);
+  });
+
+  it("turns API errors into isError results with code, message and request id only", async () => {
+    const get = vi.fn().mockRejectedValue(Object.assign(apiError(402, "insufficient_balance", "Your balance is too low."), { headers: { authorization: "Bearer vma_live_SECRET" } }));
+    const { client } = await connect({ sandboxes: { get } as never });
+    const r = await client.callTool({ name: "sandbox_get", arguments: { id: "sbx1" } });
+    expect(r.isError).toBe(true);
+    expect(text(r)).toContain("insufficient_balance (HTTP 402): Your balance is too low. [request req_9]");
+    expect(text(r)).toContain("add funds");
+    expect(JSON.stringify(r)).not.toContain("vma_live_SECRET");
+  });
+
+  it("hides unexpected error text", async () => {
+    const get = vi.fn().mockRejectedValue(new Error("connect failed to https://x?key=vma_live_SECRET"));
+    const { client } = await connect({ sandboxes: { get } as never });
+    const r = await client.callTool({ name: "sandbox_get", arguments: { id: "s" } });
+    expect(r.isError).toBe(true);
+    expect(JSON.stringify(r)).not.toContain("vma_live_SECRET");
+  });
+
+  it("refuses binary files and oversized files with a useful message", async () => {
+    const readFile = vi.fn().mockResolvedValueOnce(new Uint8Array([0xff, 0xfe, 0x00])).mockResolvedValueOnce(new Uint8Array(1024 * 1024 + 1));
+    const { client } = await connect({ sandboxes: { readFile } as never });
+    expect(text(await client.callTool({ name: "sandbox_file_read", arguments: { id: "s", path: "/a" } }))).toContain("binary");
+    expect(text(await client.callTool({ name: "sandbox_file_read", arguments: { id: "s", path: "/a" } }))).toContain("limit");
+  });
+
+  it("cuts very long output", async () => {
+    const list = vi.fn().mockResolvedValue({ data: [{ blob: "x".repeat(300_000) }] });
+    const { client } = await connect({ sandboxes: { list } as never });
+    expect(text(await client.callTool({ name: "sandbox_list", arguments: {} })).length).toBeLessThan(101_000);
+  });
+});
+
+describe("confirmation", () => {
+  const kill = () => vi.fn().mockResolvedValue(undefined);
+  const get = () => vi.fn().mockResolvedValue(sandbox);
+
+  it("without elicitation, kill needs confirm: true and does nothing before", async () => {
+    const k = kill();
+    const { client } = await connect({ sandboxes: { get: get(), kill: k } as never });
+    const first = await client.callTool({ name: "sandbox_kill", arguments: { id: "sbx1" } });
+    expect(first.isError).toBe(true);
+    expect(text(first)).toContain("confirm: true");
+    expect(k).not.toHaveBeenCalled();
+    const second = await client.callTool({ name: "sandbox_kill", arguments: { id: "sbx1", confirm: true } });
+    expect(second.isError).toBeFalsy();
+    expect(k).toHaveBeenCalledTimes(1);
+  });
+
+  it("with elicitation, asks the user and honours a refusal even when the model passes nothing", async () => {
+    const k = kill();
+    const asked: string[] = [];
+    const { client } = await connect({ sandboxes: { get: get(), kill: k } as never }, {}, (m) => (asked.push(m), { action: "decline" }));
+    const r = await client.callTool({ name: "sandbox_kill", arguments: { id: "sbx1" } });
+    expect(r.isError).toBe(true);
+    expect(asked[0]).toContain("sbx1");
+    expect(k).not.toHaveBeenCalled();
+  });
+
+  it("with elicitation, proceeds when the user approves", async () => {
+    const k = kill();
+    const { client } = await connect({ sandboxes: { get: get(), kill: k } as never }, {}, () => ({ action: "accept", approve: true }));
+    expect((await client.callTool({ name: "sandbox_kill", arguments: { id: "sbx1" } })).isError).toBeFalsy();
+    expect(k).toHaveBeenCalledTimes(1);
+  });
+
+  it("an accepted form with approve=false is a refusal", async () => {
+    const k = kill();
+    const { client } = await connect({ sandboxes: { get: get(), kill: k } as never }, {}, () => ({ action: "accept", approve: false }));
+    expect((await client.callTool({ name: "sandbox_kill", arguments: { id: "sbx1" } })).isError).toBe(true);
+    expect(k).not.toHaveBeenCalled();
+  });
+
+  it("refuses to kill a sandbox it did not create unless the operator allows all", async () => {
+    const k = kill();
+    const foreign = vi.fn().mockResolvedValue({ ...sandbox, metadata: {} });
+    const { client } = await connect({ sandboxes: { get: foreign, kill: k } as never });
+    const r = await client.callTool({ name: "sandbox_kill", arguments: { id: "x", confirm: true } });
+    expect(r.isError).toBe(true);
+    expect(k).not.toHaveBeenCalled();
+    const { client: c2 } = await connect({ sandboxes: { get: foreign, kill: k } as never }, { allowAll: true });
+    expect((await c2.callTool({ name: "sandbox_kill", arguments: { id: "x", confirm: true } })).isError).toBeFalsy();
+  });
+
+  it("vm_create states the cost and needs approval; vm_power start does not, stop does", async () => {
+    const create = vi.fn().mockResolvedValue({ vm: { id: "vm1" }, action: { id: "a1" } });
+    const plans = vi.fn().mockResolvedValue([{ code: "vm.small", price: { amountMinor: "900" } }]);
+    const start = vi.fn().mockResolvedValue({ vm: { id: "vm1" }, action: { id: "a2" } });
+    const stop = vi.fn().mockResolvedValue({ vm: { id: "vm1" }, action: { id: "a3" } });
+    const { client } = await connect({ vms: { create, plans, start, stop } as never });
+    const args = { name: "web", planCode: "vm.small", location: "fra", imageId: "img" };
+    const first = await client.callTool({ name: "vm_create", arguments: args });
+    expect(first.isError).toBe(true);
+    expect(text(first)).toContain("900");
+    expect(create).not.toHaveBeenCalled();
+    expect((await client.callTool({ name: "vm_create", arguments: { ...args, confirm: true } })).isError).toBeFalsy();
+    expect(create).toHaveBeenCalledWith(args);
+    expect((await client.callTool({ name: "vm_power", arguments: { id: "vm1", action: "start" } })).isError).toBeFalsy();
+    expect((await client.callTool({ name: "vm_power", arguments: { id: "vm1", action: "stop" } })).isError).toBe(true);
+    expect(stop).not.toHaveBeenCalled();
+    expect((await client.callTool({ name: "vm_power", arguments: { id: "vm1", action: "stop", confirm: true } })).isError).toBeFalsy();
   });
 });

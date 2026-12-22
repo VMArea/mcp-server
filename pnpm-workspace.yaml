@@ -1,4 +1,7 @@
-allowBuilds:
-  esbuild: set this to true or false
+strictDepBuilds: false
 onlyBuiltDependencies:
   - esbuild
+overrides:
+  "@vmarea/sdk": "link:../sdks/packages/typescript"
+allowBuilds:
+  esbuild: set this to true or false
