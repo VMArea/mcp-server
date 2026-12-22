@@ -1,4 +1,5 @@
-# Publishes @vmarea/mcp to npm with trusted publishing (OIDC) on a version tag. @vmarea/sdk must already be published.
+# Publishes @vmarea/mcp to npm with trusted publishing (OIDC, provenance) on a version tag; no tokens are stored. @vmarea/sdk must already be published.
+# The package is built and tested in a job that cannot publish; a second job with the publishing identity uploads the checked tarball.
 name: release
 on:
   push:
@@ -6,21 +7,32 @@ on:
 permissions:
   contents: read
 jobs:
-  npm:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag must match the package version
+        run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - name: Install against the published SDK, not the local link
+        run: |
+          rm -f pnpm-workspace.yaml pnpm-lock.yaml
+          npm install --no-audit --no-fund
+      - run: npm run typecheck && npm run lint && npm test && npm run build
+      - run: npm pack --pack-destination "$RUNNER_TEMP/npm"
+      - uses: actions/upload-artifact@v4
+        with: { name: npm-package, path: "${{ runner.temp }}/npm/*.tgz", if-no-files-found: error }
+  publish:
+    needs: build
     runs-on: ubuntu-latest
     environment: npm
     permissions:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
-      - name: Tag must match the package version
-        run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
       - uses: actions/setup-node@v4
         with: { node-version: 24, registry-url: "https://registry.npmjs.org" }
-      - name: Install against the published SDK, not the local link
-        run: |
-          rm -f pnpm-workspace.yaml pnpm-lock.yaml
-          npm install --no-audit --no-fund
-      - run: npm run typecheck && npm run lint && npm test && npm run build
-      - run: npm publish --access public --provenance
+      - uses: actions/download-artifact@v4
+        with: { name: npm-package, path: package }
+      - run: npm publish package/*.tgz --access public --provenance

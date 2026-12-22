@@ -38,6 +38,9 @@ const HINTS: Record<string, string> = {
   spend_cap_reached: "A spend cap is reached. Ask the user to raise the cap.",
   concurrency_limit_reached: "Too many sandboxes are running. Kill or pause one first.",
   invalid_state: "The resource is not in a state that allows this. Read its status and try again.",
+  card_verification_required: "The user must verify a payment card or settle a payment in the dashboard first.",
+  identity_check_required: "The user must finish the identity check in the dashboard before new paid resources start.",
+  quota_exceeded: "An account limit is reached. Free something or ask the user to request a higher limit.",
   insufficient_scope: "The API key lacks a permission for this tool.",
   rate_limited: "Wait a moment and try again.",
 };
@@ -331,7 +334,7 @@ export function registerTools(server: McpServer, sdk: Sdk, opts: ToolOptions = {
     "sandbox_pause",
     {
       title: "Pause a sandbox",
-      description: "Pause a sandbox. Memory and disk are kept; compute billing stops.",
+      description: "Pause a sandbox. Memory and disk are kept; compute billing stops. The status is pausing until the snapshot is taken, then paused.",
       inputSchema: { id },
       outputSchema: { id: z.string(), status: z.string() },
       annotations: { title: "Pause a sandbox", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -347,7 +350,7 @@ export function registerTools(server: McpServer, sdk: Sdk, opts: ToolOptions = {
     "sandbox_resume",
     {
       title: "Resume a sandbox",
-      description: "Resume a paused sandbox. Compute billing starts again.",
+      description: "Resume a paused sandbox. Compute billing starts again. It keeps its previous lifetime unless you pass timeoutSeconds.",
       inputSchema: { id, timeoutSeconds: z.number().int().min(1).max(86_400).optional() },
       outputSchema: { id: z.string(), status: z.string() },
       annotations: { title: "Resume a sandbox", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },

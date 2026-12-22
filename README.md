@@ -46,4 +46,4 @@ Built on the official TypeScript SDK 1.32, which speaks protocol revisions up to
 pnpm install && pnpm typecheck && pnpm lint && pnpm test && pnpm build
 ```
 
-The end-to-end tests start a real MCP client against `dist/cli.js` over stdio and HTTP, with the real API code behind it. They need the harness from the `sdks` repository (`VMAREA_TEST_ENV` pointing at its `env.json`) and skip with a message otherwise.
+The end-to-end tests start a real MCP client against `dist/cli.js` over stdio and HTTP, with the real API code behind it. From this folder, `../sdks/integration/browser-stack.sh pnpm exec vitest run test/stack.e2e.test.ts` starts that API (it needs a `control-plane` checkout next to it) and stops it afterwards. Without it the end-to-end tests skip.

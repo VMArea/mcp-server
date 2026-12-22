@@ -80,6 +80,14 @@ describe("results", () => {
     expect(JSON.stringify(r)).not.toContain("vma_live_SECRET");
   });
 
+  it("tells the model what to ask the user when a card check is needed", async () => {
+    const get = vi.fn().mockRejectedValue(apiError(402, "card_verification_required", "A verified card is needed."));
+    const { client } = await connect({ sandboxes: { get } as never });
+    const r = await client.callTool({ name: "sandbox_get", arguments: { id: "sbx1" } });
+    expect(text(r)).toContain("card_verification_required (HTTP 402)");
+    expect(text(r)).toContain("verify a payment card");
+  });
+
   it("hides unexpected error text", async () => {
     const get = vi.fn().mockRejectedValue(new Error("connect failed to https://x?key=vma_live_SECRET"));
     const { client } = await connect({ sandboxes: { get } as never });

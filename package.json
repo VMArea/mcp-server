@@ -24,7 +24,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint src test",
     "test": "vitest run",
-    "prepack": "pnpm build"
+    "prepack": "tsc -p tsconfig.build.json"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
@@ -48,11 +48,11 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/vmarea/mcp-server.git"
+    "url": "git+https://github.com/VMArea/mcp-server.git"
   },
   "homepage": "https://vmarea.com/docs",
   "bugs": {
-    "url": "https://github.com/vmarea/mcp-server/issues"
+    "url": "https://github.com/VMArea/mcp-server/issues"
   },
   "publishConfig": {
     "access": "public",
