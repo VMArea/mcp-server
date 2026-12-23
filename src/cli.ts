@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// CLI entry: `vmarea-mcp` runs stdio; `vmarea-mcp --http [--port N] [--host H]` runs streamable HTTP where every request brings its own bearer key.
+// CLI entry: `vmarea-mcp` runs stdio; `vmarea-mcp --http [--port N] [--host H]` runs streamable HTTP where every request brings its own bearer key; `--version` and `--help` print and exit.
 import { VMArea } from "@vmarea/sdk";
 import { runHttp, runStdio } from "./server.js";
+import { VERSION } from "./version.js";
 
 const flag = (name: string): boolean => process.env[name] === "1";
 const args = process.argv.slice(2);
@@ -12,8 +13,13 @@ const arg = (name: string): string | undefined => {
 const tools = { allowAll: flag("VMAREA_MCP_ALLOW_ALL"), readOnly: flag("VMAREA_MCP_READ_ONLY") };
 const baseUrl = process.env["VMAREA_API_URL"];
 
+if (args.includes("--version") || args.includes("-v")) {
+  console.log(VERSION);
+  process.exit(0);
+}
+
 if (args.includes("--help") || args.includes("-h")) {
-  console.error("vmarea-mcp [--http [--port N] [--host H]]\nEnvironment: VMAREA_API_KEY, VMAREA_API_URL, VMAREA_MCP_READ_ONLY=1, VMAREA_MCP_ALLOW_ALL=1, VMAREA_MCP_ALLOWED_ORIGINS, VMAREA_MCP_HTTP_USE_ENV_KEY=1");
+  console.error("vmarea-mcp [--http [--port N] [--host H]] [--version] [--help]\nEnvironment: VMAREA_API_KEY, VMAREA_API_URL, VMAREA_MCP_READ_ONLY=1, VMAREA_MCP_ALLOW_ALL=1, VMAREA_MCP_ALLOWED_ORIGINS, VMAREA_MCP_HTTP_USE_ENV_KEY=1");
   process.exit(0);
 }
 
