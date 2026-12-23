@@ -50,4 +50,4 @@ The end-to-end tests start a real MCP client against `dist/cli.js` over stdio an
 
 ## Releasing
 
-Push a tag `vX.Y.Z` that equals the version in `package.json`. `.github/workflows/release.yml` tests, builds and publishes `@vmarea/mcp` with npm trusted publishing; no token is stored. `@vmarea/sdk` must be on npm first. npm only accepts a trusted publisher for a package that already exists, so create the name once by hand, then allow `npm publish` for `release.yml` and the `npm` environment in the package settings.
+Push a tag `vX.Y.Z` that equals the version in `package.json`. `.github/workflows/release.yml` tests, builds and publishes `@vmarea/mcp` with npm trusted publishing; no token is stored. `server.json` is the MCP registry entry (`com.vmarea/mcp`); `test/registry.test.ts` checks it against the registry schema (`test/server.schema.json`, a copy of the version it names) and the package version. `@vmarea/sdk` must be on npm first. The full order and the owner steps are in `RELEASING.md` in the `sdks` repository.
