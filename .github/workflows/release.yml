@@ -20,7 +20,7 @@ jobs:
           rm -f pnpm-workspace.yaml pnpm-lock.yaml
           npm install --no-audit --no-fund
       - run: npm run typecheck && npm run lint && npm test && npm run build
-      - run: npm pack --pack-destination "$RUNNER_TEMP/npm"
+      - run: mkdir -p "$RUNNER_TEMP/npm" && npm pack --pack-destination "$RUNNER_TEMP/npm"
       - uses: actions/upload-artifact@v7
         with: { name: npm-package, path: "${{ runner.temp }}/npm/*.tgz", if-no-files-found: error }
   publish:
