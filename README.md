@@ -32,6 +32,8 @@ Every tool has a title, input and output schema, and annotations (`readOnlyHint`
 
 `sandbox_kill`, `vm_create` and `vm_power` (stop, restart) change something that cannot be undone or costs money. If the client supports elicitation the user is asked directly. Otherwise the call fails with a message telling the agent to ask the user and repeat with `confirm: true`. `sandbox_kill` only acts on sandboxes created through this server (metadata `source=mcp`) unless `VMAREA_MCP_ALLOW_ALL=1`. Give the agent a key with only the scopes it needs, and use `VMAREA_MCP_READ_ONLY=1` for monitoring.
 
+On a personal account `vm_create` also needs `startNow: true`. The assistant asks the person first: "Start now. If I cancel within 14 days, I pay for the days used." It means that the person ordering agrees that the service starts now and that they pay for the days used if they cancel within 14 days. Business accounts leave it out.
+
 File reads return text up to 1 MiB; binary or larger files are refused. Command output is cut at 100,000 characters.
 
 ## Protocol

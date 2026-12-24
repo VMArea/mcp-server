@@ -1,6 +1,6 @@
 // Registers the VMArea MCP tools (sandboxes, CI, servers, account balance) on an MCP server, using @vmarea/sdk.
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { type VMArea, VMAreaError } from "@vmarea/sdk";
+import { ConsentRequiredError, type VMArea, VMAreaError } from "@vmarea/sdk";
 import { z } from "zod";
 
 export interface ToolOptions {
@@ -18,6 +18,10 @@ export type Sdk = Pick<VMArea, "sandboxes" | "templates" | "ci" | "vms" | "billi
 const MAX_READ_BYTES = 1024 * 1024;
 const MAX_TEXT_CHARS = 100_000;
 const SOURCE_METADATA = { source: "mcp" };
+/** The text the person agrees to and its version; a new version from the API needs a new release with the new text. */
+const START_NOW = { wordingVersion: "start-now-2027-01", sentence: "Start now. If I cancel within 14 days, I pay for the days used." };
+const START_NOW_MEANING = "The person ordering agrees that the service starts now and that they pay for the days used if they cancel within 14 days";
+const START_NOW_NEEDED = `Nothing was ordered or charged. A personal account must agree before the server starts. Ask the person: "${START_NOW.sentence}" (${START_NOW_MEANING}). If they agree, call again with startNow: true. Never set it without their answer.`;
 
 type ToolResult = {
   content: { type: "text"; text: string }[];
@@ -48,7 +52,9 @@ const HINTS: Record<string, string> = {
 /** Tool execution errors go back to the model as text: stable code, the API's message and the request id. Nothing else, so no key or header can appear. */
 export function fail(e: unknown): ToolResult {
   let text: string;
-  if (e instanceof VMAreaError) {
+  if (e instanceof ConsentRequiredError && e.reason === "start_now") {
+    text = e.wordingVersion === START_NOW.wordingVersion ? START_NOW_NEEDED : "Nothing was ordered or charged. The text to agree to has changed: update @vmarea/mcp, or order in the dashboard.";
+  } else if (e instanceof VMAreaError) {
     const status = "status" in e ? ` (HTTP ${String((e as { status: unknown }).status)})` : "";
     const code = "code" in e ? String((e as { code: unknown }).code) : "error";
     const rid = "requestId" in e && (e as { requestId?: string }).requestId ? ` [request ${(e as { requestId: string }).requestId}]` : "";
@@ -391,7 +397,7 @@ export function registerTools(server: McpServer, sdk: Sdk, opts: ToolOptions = {
     "vm_create",
     {
       title: "Create a cloud server",
-      description: "Order a cloud server. This charges the first billing period from the balance and renews it until cancelled. Needs the user's approval. Use vm_catalog for plan codes, image ids and locations. Linux servers need at least one sshKeyIds entry (keys are added in the dashboard).",
+      description: `Order a cloud server. This charges the first billing period from the balance and renews it until cancelled. Needs the user's approval. On a personal account, first ask the person whether they agree to this: "${START_NOW.sentence}" (${START_NOW_MEANING}). Set startNow to true only after they agreed; business accounts leave it out. Use vm_catalog for plan codes, image ids and locations. Linux servers need at least one sshKeyIds entry (keys are added in the dashboard).`,
       inputSchema: {
         name: z.string().min(1).max(63),
         planCode: z.string().min(1).max(64),
@@ -399,18 +405,22 @@ export function registerTools(server: McpServer, sdk: Sdk, opts: ToolOptions = {
         imageId: z.string().min(1).max(64),
         sshKeyIds: z.array(z.string().max(64)).max(20).optional(),
         hostname: z.string().max(253).optional(),
+        startNow: z.boolean().optional().describe(`Personal accounts: true only when the person agreed. ${START_NOW_MEANING}.`),
         confirm,
       },
       outputSchema: { server: z.record(z.string(), z.unknown()), action: z.record(z.string(), z.unknown()) },
       annotations: { title: "Create a cloud server", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
-    async ({ confirm: given, ...params }) => {
+    async ({ confirm: given, startNow, ...params }) => {
       try {
+        // An API without this field, or a key that cannot read it, leaves the decision to the order itself.
+        const consent = await sdk.billing.status().then((s) => s.startNow, () => undefined);
+        if (consent?.applies && !startNow) return fail(new UserError(START_NOW_NEEDED));
         const price = (await sdk.vms.plans()).find((p) => p.code === params.planCode);
         const cost = price ? ` Plan ${price.code}: ${JSON.stringify(price.price ?? price)}.` : "";
-        const stop = await confirmed(given, `Order cloud server "${params.name}" (plan ${params.planCode}, ${params.location}). The first period is charged now and it renews until cancelled.${cost}`);
+        const stop = await confirmed(given, `Order cloud server "${params.name}" (plan ${params.planCode}, ${params.location}). The first period is charged now and it renews until cancelled.${cost}${startNow ? ` You agree: "${START_NOW.sentence}"` : ""}`);
         if (stop) return stop;
-        const out = await sdk.vms.create(params);
+        const out = await sdk.vms.create({ ...params, ...(startNow ? { startNow: { wordingVersion: START_NOW.wordingVersion } } : {}) });
         return ok({ server: out.vm, action: out.action });
       } catch (e) {
         return fail(e);

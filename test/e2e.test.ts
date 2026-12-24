@@ -57,7 +57,7 @@ describe.skipIf(!env)("over stdio", () => {
     const args = { name: "mcp-1", planCode: cat.plans[0]!.code, location: "fra", imageId: cat.images[0]!.id };
     const no = await client.callTool({ name: "vm_create", arguments: args });
     expect(no.isError).toBe(true);
-    const approved = await client.callTool({ name: "vm_create", arguments: { ...args, confirm: true } });
+    const approved = await client.callTool({ name: "vm_create", arguments: { ...args, confirm: true, startNow: true } });
     expect(approved.isError).toBe(true);
     expect(text(approved)).toMatch(/SSH key/);
     const before = ((await client.callTool({ name: "vm_list", arguments: {} })).structuredContent as { servers: unknown[] }).servers.length;

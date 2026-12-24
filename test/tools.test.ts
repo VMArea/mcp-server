@@ -1,5 +1,5 @@
 // Tool definitions and behaviour with a mock SDK over an in-memory MCP connection: schemas, annotations, error results, confirmation and read-only mode.
-import { VMAreaError } from "@vmarea/sdk";
+import { ConsentRequiredError, VMAreaError } from "@vmarea/sdk";
 import { describe, expect, it, vi } from "vitest";
 import { connect, text } from "./helpers.js";
 
@@ -166,7 +166,7 @@ describe("confirmation", () => {
     const plans = vi.fn().mockResolvedValue([{ code: "vm.small", price: { amountMinor: "900" } }]);
     const start = vi.fn().mockResolvedValue({ vm: { id: "vm1" }, action: { id: "a2" } });
     const stop = vi.fn().mockResolvedValue({ vm: { id: "vm1" }, action: { id: "a3" } });
-    const { client } = await connect({ vms: { create, plans, start, stop } as never });
+    const { client } = await connect({ vms: { create, plans, start, stop } as never, billing: { status: vi.fn().mockResolvedValue({}) } as never });
     const args = { name: "web", planCode: "vm.small", location: "fra", imageId: "img" };
     const first = await client.callTool({ name: "vm_create", arguments: args });
     expect(first.isError).toBe(true);
@@ -178,5 +178,66 @@ describe("confirmation", () => {
     expect((await client.callTool({ name: "vm_power", arguments: { id: "vm1", action: "stop" } })).isError).toBe(true);
     expect(stop).not.toHaveBeenCalled();
     expect((await client.callTool({ name: "vm_power", arguments: { id: "vm1", action: "stop", confirm: true } })).isError).toBeFalsy();
+  });
+});
+
+describe("start now", () => {
+  const args = { name: "web", planCode: "vm.small", location: "fra", imageId: "img", confirm: true };
+  const version = "start-now-2027-01";
+  const vmSdk = (status: () => Promise<unknown>, create = vi.fn().mockResolvedValue({ vm: { id: "vm1" }, action: { id: "a1" } })) => ({
+    create,
+    sdk: { vms: { create, plans: vi.fn().mockResolvedValue([]) } as never, billing: { status } as never },
+  });
+  const personal = () => Promise.resolve({ startNow: { applies: true, wordingVersion: version } });
+  const refusal = (wordingVersion: string) => new ConsentRequiredError(422, { error: { code: "consent_required", message: "m", details: { reason: "start_now", wordingVersion } } });
+
+  it("tells the assistant what the person agrees to", async () => {
+    const { client } = await connect({});
+    const tool = (await client.listTools()).tools.find((t) => t.name === "vm_create")!;
+    expect(tool.description).toContain("pay for the days used if they cancel within 14 days");
+    expect(tool.inputSchema.properties).toHaveProperty("startNow");
+  });
+
+  it("orders nothing for a personal account without startNow, even with confirm", async () => {
+    const { create, sdk } = vmSdk(personal);
+    const { client } = await connect(sdk);
+    const r = await client.callTool({ name: "vm_create", arguments: args });
+    expect(r.isError).toBe(true);
+    expect(text(r)).toContain("Ask the person");
+    expect(text(r)).toContain("startNow: true");
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("sends the wording version once the person agreed, and shows the sentence when asking", async () => {
+    const { create, sdk } = vmSdk(personal);
+    let asked = "";
+    const { client } = await connect(sdk, {}, (message) => ((asked = message), { action: "accept", approve: true }));
+    const r = await client.callTool({ name: "vm_create", arguments: { ...args, confirm: undefined, startNow: true } });
+    expect(r.isError).toBeFalsy();
+    expect(asked).toContain("Start now. If I cancel within 14 days, I pay for the days used.");
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ startNow: { wordingVersion: version } }));
+  });
+
+  it.each([
+    ["a business account", () => Promise.resolve({ startNow: { applies: false, wordingVersion: version } })],
+    ["an API without the field", () => Promise.resolve({})],
+    ["a key that cannot read the status", () => Promise.reject(new VMAreaError("no"))],
+  ])("orders without it for %s", async (_name, status) => {
+    const { create, sdk } = vmSdk(status);
+    const { client } = await connect(sdk);
+    expect((await client.callTool({ name: "vm_create", arguments: args })).isError).toBeFalsy();
+    expect(create.mock.calls[0]![0]).not.toHaveProperty("startNow");
+  });
+
+  it.each([
+    [version, "Ask the person"],
+    ["start-now-2030-01", "update @vmarea/mcp"],
+  ])("explains consent_required from the order (%s)", async (wording, expected) => {
+    const { sdk } = vmSdk(() => Promise.resolve({}), vi.fn().mockRejectedValue(refusal(wording)));
+    const { client } = await connect(sdk);
+    const r = await client.callTool({ name: "vm_create", arguments: args });
+    expect(r.isError).toBe(true);
+    expect(text(r)).toContain(expected);
+    expect(text(r)).not.toContain("consent_required");
   });
 });
