@@ -1,0 +1,19 @@
+# Weekly pull requests for small updates, at least 7 days old. Large versions are decided by hand. Nothing merges by itself.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule: {interval: weekly, day: monday}
+    cooldown: {default-days: 7}
+    open-pull-requests-limit: 2
+    groups:
+      small-updates: {update-types: [minor, patch]}
+    ignore:
+      - {dependency-name: "*", update-types: ["version-update:semver-major"]}
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: {interval: weekly, day: monday}
+    cooldown: {default-days: 7}
+    open-pull-requests-limit: 2
+    groups:
+      actions: {patterns: ["*"]}
