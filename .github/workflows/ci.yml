@@ -1,4 +1,4 @@
-# CI for the MCP server: builds the sibling SDK, then typecheck, lint, test and build on Node 20 and 22.
+# CI for the MCP server: builds the sibling SDK, then typecheck, lint, test and build on Node 20, 22, 24 and 26.
 name: ci
 on:
   push:
@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        node: [20, 22]
+        node: [20, 22, 24, 26]
     steps:
       - uses: actions/checkout@v7
         with: { path: mcp-server }
