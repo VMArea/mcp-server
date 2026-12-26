@@ -1,23 +1,27 @@
-// Builds the MCP server and runs it over stdio or streamable HTTP (stateless, one POST endpoint at /mcp).
+// Builds the MCP server and runs it over stdio or streamable HTTP (stateless, one POST endpoint at /mcp), for clients of the 2025 and the 2026-07-28 protocol.
 import { createHash } from "node:crypto";
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from "node:http";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import type { ReadableStream } from "node:stream/web";
+import { McpServer, createMcpHandler } from "@modelcontextprotocol/server";
+import { type StdioServerHandle, serveStdio } from "@modelcontextprotocol/server/stdio";
 import { Approvals } from "./approvals.js";
 import { VERSION } from "./version.js";
 import { type Sdk, type ToolOptions, registerTools } from "./tools.js";
 
+const INSTRUCTIONS = "Tools for VMArea sandboxes, cloud servers, CI and the account balance. Actions that cost money or destroy data need the user's approval. Never answer for the user.";
+const HOSTED_INSTRUCTIONS = "Tools for VMArea sandboxes, cloud servers, CI and the account balance. Sandboxes cost money while they run. Server orders, stops and restarts happen only after the person confirms on a VMArea page: give them the link.";
+
 export function createMcpServer(sdk: Sdk, opts: ToolOptions = {}): McpServer {
-  const server = new McpServer({ name: "vmarea", version: VERSION }, { instructions: "Tools for VMArea sandboxes, cloud servers, CI and the account balance. Actions that cost money or destroy data need the user's approval. Never answer for the user." });
+  const server = new McpServer({ name: "vmarea", version: VERSION }, { instructions: opts.hosted ? HOSTED_INSTRUCTIONS : INSTRUCTIONS });
   registerTools(server, sdk, opts);
   return server;
 }
 
-export async function runStdio(sdk: Sdk, opts: ToolOptions = {}): Promise<McpServer> {
-  const server = createMcpServer(sdk, opts);
-  await server.connect(new StdioServerTransport());
-  return server;
+export function runStdio(sdk: Sdk, opts: ToolOptions = {}): StdioServerHandle {
+  const approvals = opts.approvals ?? new Approvals();
+  return serveStdio(() => createMcpServer(sdk, { ...opts, approvals }));
 }
 
 export interface HttpOptions extends ToolOptions {
@@ -78,14 +82,19 @@ export function runHttp(getSdk: (authorization: string | undefined) => Sdk, opts
         if (status === 413) res.once("finish", () => req.destroy());
         return json(res, status, rpcError(status === 413 ? -32000 : -32700, status === 413 ? "Request body too large" : "Parse error"), status === 413 ? { Connection: "close" } : {});
       }
-      const server = createMcpServer(sdk, { ...opts, approvals, caller: createHash("sha256").update(req.headers.authorization ?? "").digest("hex") });
-      const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+      const toolOpts = { ...opts, approvals, caller: createHash("sha256").update(req.headers.authorization ?? "").digest("hex") };
+      const handler = createMcpHandler(() => createMcpServer(sdk, toolOpts));
+      const gone = new AbortController();
       res.on("close", () => {
-        void transport.close();
-        void server.close();
+        gone.abort();
+        void handler.close();
       });
-      await server.connect(transport);
-      await transport.handleRequest(req, res, body);
+      const headers = new Headers();
+      for (const [name, value] of Object.entries(req.headers)) if (value !== undefined) headers.set(name, Array.isArray(value) ? value.join(", ") : value);
+      const answer = await handler.fetch(new Request(`http://localhost${req.url}`, { method: "POST", headers, signal: gone.signal }), { parsedBody: body });
+      res.writeHead(answer.status, Object.fromEntries(answer.headers));
+      if (answer.body) await pipeline(Readable.fromWeb(answer.body as ReadableStream), res);
+      else res.end();
     })().catch(() => {
       if (!res.headersSent) json(res, 500, rpcError(-32603, "Internal error"));
       else res.end();

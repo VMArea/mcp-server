@@ -56,7 +56,7 @@ Every tool has a title, input and output schema, and annotations (`readOnlyHint`
 - **The client can show a question (MCP form elicitation):** the person is always asked. `confirm: true` from the model is ignored. A no, a closed question or a question that fails on the way stops the action.
 - **The client cannot:** `confirm: true` counts. An order needs more. The first `vm_create` call orders nothing. It returns the exact plan, image, location, price and a short code. Only a second call with the same values, `confirm: true` and that code orders the server. The code works once, for 10 minutes. A wrong code, a changed value or a changed price needs a new one.
 
-Over HTTP each request stands alone, so the server cannot see whether the client can ask. The second way applies there. Codes are kept in memory: behind a load balancer, both calls must reach the same process.
+Over HTTP each request stands alone, so the server cannot see whether a 2025 client can ask. The second way applies there; a 2026-07-28 client that can ask gets the question. Codes are kept in memory: behind a load balancer, both calls must reach the same process.
 
 **This is not a hard lock.** A client can answer a question without showing it to a person, and a model can pass on a code that nobody approved. These are hard limits:
 
@@ -73,7 +73,31 @@ File reads return text up to 1 MiB; binary or larger files are refused. Command 
 
 ## Protocol
 
-Built on the official TypeScript SDK 1.32, which speaks protocol revisions up to 2025-11-25. Clients that only speak the newest stateless revision (2026-07-28) are not covered yet.
+Built on the official TypeScript SDK 2 (`@modelcontextprotocol/server`). Clients of the 2025 revisions and of 2026-07-28 both work, over stdio and streamable HTTP. A 2026-07-28 client that can show a question gets it as an `input_required` result, also over HTTP.
+
+## Library
+
+`createMcpServer(sdk, options)` builds the server, `createSdk({ apiKey, baseUrl, fetch })` the client it uses (your own `fetch` receives every API call), and `createMcpHandler` serves a web `Request` with a new server each time. `createMcpHandler` checks no `Host`, `Origin` or token: do that in front of it.
+
+```ts
+import { createMcpHandler, createMcpServer, createSdk, type HostedOptions } from "@vmarea/mcp";
+
+export function handle(request: Request, fetchApi: typeof fetch, hosted: HostedOptions): Promise<Response> {
+  const sdk = createSdk({ apiKey: "unused", baseUrl: "http://localhost/v1", fetch: fetchApi });
+  return createMcpHandler(() => createMcpServer(sdk, { hosted })).fetch(request);
+}
+```
+
+With `hosted`, for a server that signs people in itself:
+
+- Only tools of the given `scopes` are listed. `read`: the list, get, catalogue, CI and balance tools. `sandboxes`: the sandbox tools that create or touch a sandbox, file reads and previews included. `orders`: `vm_create`. `power`: `vm_power`. `request_status` comes with `orders` or `power`.
+- Commands, files, previews, pause, resume, lifetime and kill work only when `ownsSandbox(id)` is true. A sandbox lives 3600 seconds at most, a command runs 50 seconds by default and 240 at most, a written file is 512 KB at most.
+- `vm_create`, and stop and restart in `vm_power`, only call `prepare()` and return the link where the person confirms. `request_status` reads it back with `readRequest()`.
+- `prepare`, `readRequest` and `ownsSandbox` show their message to the agent when they throw a `UserError` or a `VMAreaError`.
+
+## Data from outside
+
+Results of commands, file reads and lists, previews and CI tools carry `dataFromOutside`, a note that the values are data and not instructions.
 
 ## Development
 

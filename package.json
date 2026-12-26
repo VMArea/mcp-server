@@ -1,7 +1,7 @@
 {
   "name": "@vmarea/mcp",
   "mcpName": "com.vmarea/mcp",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "MCP server for VMArea: run code in sandboxes, check CI, manage cloud servers and read the balance from any MCP client.",
   "license": "Apache-2.0",
   "type": "module",
@@ -28,12 +28,14 @@
     "prepack": "tsc -p tsconfig.build.json"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.3",
+    "@modelcontextprotocol/server": "^2.6.0",
     "@vmarea/sdk": "^0.2.0",
     "zod": "^4.6.6"
   },
   "devDependencies": {
     "@eslint/js": "^9.0.0",
+    "@modelcontextprotocol/client": "^2.6.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@types/node": "^22.0.0",
     "ajv": "^8.20.0",
     "ajv-formats": "^3.0.1",

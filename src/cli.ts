@@ -42,5 +42,5 @@ if (args.includes("--http")) {
     console.error(KEY_MISSING);
     process.exit(1);
   }
-  await runStdio(createSdk({ apiKey, ...(baseUrl ? { baseUrl } : {}) }), tools);
+  runStdio(createSdk({ apiKey, ...(baseUrl ? { baseUrl } : {}) }), tools);
 }

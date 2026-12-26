@@ -1,9 +1,7 @@
 // Test helpers: an in-memory MCP client/server pair around a mock SDK, and the real-API harness environment.
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { type ClientCapabilities, ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { Client, type ClientCapabilities, InMemoryTransport } from "@modelcontextprotocol/client";
 import { createMcpServer } from "../src/server.js";
 import type { Sdk, ToolOptions } from "../src/tools.js";
 
@@ -11,7 +9,7 @@ export async function connect(sdk: Partial<Sdk>, opts: ToolOptions = {}, elicit?
   const server = createMcpServer(sdk as Sdk, opts);
   const client = new Client({ name: "test", version: "0" }, { capabilities });
   if (elicit) {
-    client.setRequestHandler(ElicitRequestSchema, (req) => {
+    client.setRequestHandler("elicitation/create", (req) => {
       const r = elicit(req.params.message);
       return { action: r.action, ...(r.action === "accept" ? { content: { approve: r.approve ?? false } } : {}) };
     });
