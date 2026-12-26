@@ -3,7 +3,7 @@
   "name": "com.vmarea/mcp",
   "title": "VMArea",
   "description": "Run code in sandboxes, check CI, manage cloud servers and read your VMArea balance.",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "websiteUrl": "https://docs.vmarea.com",
   "repository": { "url": "https://github.com/VMArea/mcp-server", "source": "github" },
   "packages": [
@@ -11,7 +11,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@vmarea/mcp",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "transport": { "type": "stdio" },
       "environmentVariables": [
         { "name": "VMAREA_API_KEY", "description": "VMArea API key, from https://app.vmarea.com/api-keys. Give it only the scopes the agent needs.", "isRequired": true, "isSecret": true },

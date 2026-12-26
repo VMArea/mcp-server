@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1
+
+- New README. No code changes.
+
 ## 0.3.0
 
 - When the client can show a question, the person is always asked. `confirm: true` from the model is ignored there, and a question that is declined or fails stops the action. Before, the flag skipped the question.
