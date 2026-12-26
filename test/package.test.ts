@@ -21,5 +21,7 @@ describe("package", () => {
     const run = (flag: string) => spawnSync(process.execPath, [`${out}/cli.js`, flag], { encoding: "utf8", env: { ...process.env, VMAREA_API_KEY: "" }, timeout: 20_000 });
     for (const flag of ["--version", "-v"]) expect(run(flag)).toMatchObject({ status: 0, stdout: `${VERSION}\n` });
     expect(run("--help")).toMatchObject({ status: 0, stderr: expect.stringContaining("--version") as string });
+    const start = spawnSync(process.execPath, [`${out}/cli.js`], { encoding: "utf8", env: { PATH: process.env["PATH"] ?? "", VMAREA_API_KEY: "${VMAREA_API_KEY}" }, timeout: 20_000 });
+    expect(start).toMatchObject({ status: 1, stderr: expect.stringContaining("VMAREA_API_KEY is not set") as string });
   }, 60_000);
 });

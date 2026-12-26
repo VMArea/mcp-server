@@ -4,8 +4,8 @@ import { resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { VMArea } from "@vmarea/sdk";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createSdk } from "../src/sdk.js";
 import { runHttp } from "../src/server.js";
 import { harnessEnv, newOrg, text } from "./helpers.js";
 
@@ -88,7 +88,7 @@ describe.skipIf(!env)("over streamable HTTP", () => {
     server = await runHttp((auth) => {
       const k = auth?.match(/^Bearer\s+(\S+)$/i)?.[1];
       if (!k) throw new Error("no key");
-      return new VMArea({ apiKey: k, baseUrl: env!.apiUrl });
+      return createSdk({ apiKey: k, baseUrl: env!.apiUrl });
     }, { port: 0 });
     base = `http://127.0.0.1:${(server.address() as { port: number }).port}/mcp`;
   });
@@ -140,7 +140,7 @@ describe.skipIf(!env)("over streamable HTTP", () => {
 });
 
 describe.skipIf(!env)("the CLI", () => {
-  it("exits with a clear message and no key when VMAREA_API_KEY is missing", async () => {
+  it("exits with a clear message when no key is set", async () => {
     const p: ChildProcess = spawn(process.execPath, [cli], { env: { PATH: process.env["PATH"] ?? "" }, stdio: ["ignore", "pipe", "pipe"] });
     let err = "";
     p.stderr?.on("data", (d: Buffer) => (err += d.toString()));

@@ -4,17 +4,38 @@ MCP server for VMArea. An AI agent can run code in sandboxes, read and write fil
 
 ## Run
 
-Stdio, for Claude Desktop, Claude Code and any MCP client:
+Create an API key at [app.vmarea.com/api-keys](https://app.vmarea.com/api-keys) and set it as `VMAREA_API_KEY` in your environment. The setups below take the key from there, so it is in no file and no chat.
+
+Claude Code:
+
+```sh
+claude mcp add --scope project --env 'VMAREA_API_KEY=${VMAREA_API_KEY}' --transport stdio vmarea -- npx -y @vmarea/mcp@latest
+```
+
+The single quotes matter: they keep the key itself out of `.mcp.json`.
+
+Codex, in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.vmarea]
+command = "npx"
+args = ["-y", "@vmarea/mcp@latest"]
+env_vars = ["VMAREA_API_KEY"]
+```
+
+Cursor, in `.cursor/mcp.json`:
 
 ```json
-{ "mcpServers": { "vmarea": { "command": "npx", "args": ["-y", "@vmarea/mcp"], "env": { "VMAREA_API_KEY": "vma_live_..." } } } }
+{ "mcpServers": { "vmarea": { "type": "stdio", "command": "npx", "args": ["-y", "@vmarea/mcp@latest"], "env": { "VMAREA_API_KEY": "${env:VMAREA_API_KEY}" } } } }
 ```
+
+Other clients start `npx -y @vmarea/mcp@latest` over stdio with `VMAREA_API_KEY` in its environment.
 
 Streamable HTTP: `vmarea-mcp --http --port 3333` serves `POST /mcp`, bound to 127.0.0.1 unless you pass `--host`. Each request must carry `Authorization: Bearer <API key>`. The server is stateless, answers `405` to GET and DELETE, and rejects browser requests whose `Origin` is not listed in `VMAREA_MCP_ALLOWED_ORIGINS` (comma separated) with `403`. Put a TLS proxy in front before binding a public address. The HTTP mode never falls back to the environment key unless `VMAREA_MCP_HTTP_USE_ENV_KEY=1`.
 
 | Variable | Effect |
 |---|---|
-| `VMAREA_API_KEY` | Key for stdio mode. |
+| `VMAREA_API_KEY` | API key for stdio mode. |
 | `VMAREA_API_URL` | API base URL (default `https://api.vmarea.com/v1`). |
 | `VMAREA_MCP_READ_ONLY=1` | Registers only the read tools. |
 | `VMAREA_MCP_ALLOW_ALL=1` | Lets `sandbox_kill` stop sandboxes this server did not create. |
@@ -22,17 +43,31 @@ Streamable HTTP: `vmarea-mcp --http --port 3333` serves `POST /mcp`, bound to 12
 
 ## Tools
 
-Read only: `sandbox_list`, `sandbox_get`, `template_list`, `sandbox_file_read`, `sandbox_file_list`, `sandbox_preview_url`, `ci_jobs_list`, `ci_usage`, `vm_list`, `vm_get`, `vm_catalog`, `account_balance`.
+Read only: `sandbox_list`, `sandbox_get`, `template_list`, `sandbox_file_read`, `sandbox_file_list`, `sandbox_preview_url`, `ci_jobs_list`, `ci_usage`, `vm_list`, `vm_get`, `vm_catalog`, `ssh_key_list`, `account_balance`.
 
 Changing: `sandbox_create`, `sandbox_exec`, `sandbox_file_write`, `sandbox_set_timeout`, `sandbox_pause`, `sandbox_resume`, `sandbox_kill`, `vm_create`, `vm_power`.
 
 Every tool has a title, input and output schema, and annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`). Results carry `structuredContent` and the same JSON as text. API failures come back as an error result (`isError: true`) with the error code, status, message and request ID, never a stack trace or the key.
 
-## Confirmation
+## Approval
 
-`sandbox_kill`, `vm_create` and `vm_power` (stop, restart) change something that cannot be undone or costs money. If the client supports elicitation the user is asked directly. Otherwise the call fails with a message telling the agent to ask the user and repeat with `confirm: true`. `sandbox_kill` only acts on sandboxes created through this server (metadata `source=mcp`) unless `VMAREA_MCP_ALLOW_ALL=1`. Give the agent a key with only the scopes it needs, and use `VMAREA_MCP_READ_ONLY=1` for monitoring.
+`sandbox_kill`, `vm_create` and `vm_power` (stop, restart) change something that cannot be undone or costs money. They need a person's yes.
+
+- **The client can show a question (MCP form elicitation):** the person is always asked. `confirm: true` from the model is ignored. A no, a closed question or a question that fails on the way stops the action.
+- **The client cannot:** `confirm: true` counts. An order needs more. The first `vm_create` call orders nothing. It returns the exact plan, image, location, price and a short code. Only a second call with the same values, `confirm: true` and that code orders the server. The code works once, for 10 minutes. A wrong code, a changed value or a changed price needs a new one.
+
+Over HTTP each request stands alone, so the server cannot see whether the client can ask. The second way applies there. Codes are kept in memory: behind a load balancer, both calls must reach the same process.
+
+**This is not a hard lock.** A client can answer a question without showing it to a person, and a model can pass on a code that nobody approved. These are hard limits:
+
+- A key without the write scopes. Without `vms:write` the API refuses every order.
+- `VMAREA_MCP_READ_ONLY=1`, for this server. The tools that change something do not exist then. The key itself keeps its scopes.
+
+`sandbox_kill` only acts on sandboxes created through this server (metadata `source=mcp`) unless `VMAREA_MCP_ALLOW_ALL=1`.
 
 On a personal account `vm_create` also needs `startNow: true`. The assistant asks the person first: "Start now. If I cancel within 14 days, I pay for the days used." It means that the person ordering agrees that the service starts now and that they pay for the days used if they cancel within 14 days. Business accounts leave it out.
+
+`vm_create` orders Linux servers with SSH keys from `ssh_key_list`. The locations are `de-germany` (Frankfurt) and `united-states-ny` (New York).
 
 File reads return text up to 1 MiB; binary or larger files are refused. Command output is cut at 100,000 characters.
 

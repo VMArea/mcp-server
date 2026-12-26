@@ -1,22 +1,31 @@
 // Registers the VMArea MCP tools (sandboxes, CI, servers, account balance) on an MCP server, using @vmarea/sdk.
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { ConsentRequiredError, type VMArea, VMAreaError } from "@vmarea/sdk";
+import { ConsentRequiredError, type Money, type Schemas, type VMArea, VMAreaError } from "@vmarea/sdk";
 import { z } from "zod";
+import { Approvals } from "./approvals.js";
 
 export interface ToolOptions {
   /** Allow kill on sandboxes this server did not create (VMAREA_MCP_ALLOW_ALL=1). */
   allowAll?: boolean;
   /** Register only tools that read (VMAREA_MCP_READ_ONLY=1). */
   readOnly?: boolean;
-  /** Never ask the user through the client; require `confirm: true` instead (for tests and clients without elicitation). */
-  noElicitation?: boolean;
+  /** Order codes waiting for the person's answer. HTTP mode shares one store between requests, because every request builds a new server. */
+  approvals?: Approvals;
+  /** Who is calling, as a hash. An order code works only for the caller that got it. */
+  caller?: string;
 }
 
 /** The slice of the SDK the tools use; tests pass a mock of this. */
-export type Sdk = Pick<VMArea, "sandboxes" | "templates" | "ci" | "vms" | "billing">;
+export type Sdk = Pick<VMArea, "sandboxes" | "templates" | "ci" | "vms" | "billing"> & {
+  /** Without it, ssh_key_list is not offered. `createSdk` sets it. */
+  sshKeys?: { list(): Promise<Schemas["SshKey"][]> };
+};
 
 const MAX_READ_BYTES = 1024 * 1024;
 const MAX_TEXT_CHARS = 100_000;
+const ASK_TIMEOUT_MS = 10 * 60_000;
+const LOCATIONS = "de-germany (Frankfurt) or united-states-ny (New York)";
+const KEYS_URL = "https://app.vmarea.com/api-keys";
 const SOURCE_METADATA = { source: "mcp" };
 /** The text the person agrees to and its version; a new version from the API needs a new release with the new text. */
 const START_NOW = { wordingVersion: "start-now-2027-01", sentence: "Start now. If I cancel within 14 days, I pay for the days used." };
@@ -45,7 +54,12 @@ const HINTS: Record<string, string> = {
   card_verification_required: "The user must verify a payment card or settle a payment in the dashboard first.",
   identity_check_required: "The user must finish the identity check in the dashboard before new paid resources start.",
   quota_exceeded: "An account limit is reached. Free something or ask the user to request a higher limit.",
-  insufficient_scope: "The API key lacks a permission for this tool.",
+  unauthenticated: `The key in VMAREA_API_KEY is missing, wrong or revoked. Ask the user to create one at ${KEYS_URL}, set it in the environment and restart this server. The key must not go into the chat.`,
+  insufficient_scope: `The API key lacks a permission for this tool. Ask the user to create a key with it at ${KEYS_URL}.`,
+  payment_required: "Nothing was created. Ask the user to add funds in the dashboard, then try again.",
+  plan_unavailable: "Use a plan code and a location code from vm_catalog.",
+  image_unavailable: "Use an image id from vm_catalog.",
+  location_full: "Ask the user about the other location or another plan.",
   rate_limited: "Wait a moment and try again.",
 };
 
@@ -72,6 +86,12 @@ export function fail(e: unknown): ToolResult {
 /** An error whose message is written for the model and safe to show. */
 export class UserError extends Error {}
 
+/** Minor units as a decimal amount, for example "9.00 USD". */
+export function formatMoney({ amountMinor, currency }: Money): string {
+  const digits = String(amountMinor).padStart(3, "0");
+  return `${digits.slice(0, -2)}.${digits.slice(-2)} ${currency}`;
+}
+
 async function run(fn: () => Promise<Record<string, unknown>>): Promise<ToolResult> {
   try {
     return ok(await fn());
@@ -86,25 +106,34 @@ export function registerTools(server: McpServer, sdk: Sdk, opts: ToolOptions = {
   const id = z.string().min(1).max(64).describe("Sandbox id");
   const vmId = z.string().min(1).max(64).describe("Server id");
   const path = z.string().min(1).max(4096).describe("Absolute path inside the sandbox");
-  const confirm = z.boolean().optional().describe("Set true after the user has agreed to this action");
+  const confirm = z.boolean().optional().describe("Only for clients that cannot show a question: true after the user has agreed. Ignored when the client can ask the user itself");
   const writable = !opts.readOnly;
 
-  /** Asks the user through the client when it supports elicitation, otherwise requires `confirm: true`. Returns an error result to stop, or null to go on. */
-  async function confirmed(given: boolean | undefined, what: string): Promise<ToolResult | null> {
-    if (given === true) return null;
-    const canAsk = !opts.noElicitation && Boolean(server.server.getClientCapabilities()?.elicitation);
-    if (canAsk) {
-      try {
-        const res = await server.server.elicitInput({
+  const approvals = opts.approvals ?? new Approvals();
+  const canAsk = (): boolean => Boolean(server.server.getClientCapabilities()?.elicitation?.form);
+
+  /** Shows the question to the person through the client. Anything but a clear yes stops the action, also when the question cannot be delivered. */
+  async function ask(what: string, signal: AbortSignal): Promise<ToolResult | null> {
+    let approved: boolean;
+    try {
+      const res = await server.server.elicitInput(
+        {
           message: `${what}\nAllow this?`,
           requestedSchema: { type: "object", properties: { approve: { type: "boolean", title: "Approve", description: what } }, required: ["approve"] },
-        });
-        if (res.action === "accept" && res.content?.["approve"] === true) return null;
-        return fail(new UserError("The user did not approve this action. Do not retry unless they ask."));
-      } catch {
-        // Elicitation failed at the transport: fall through to the explicit flag.
-      }
+        },
+        { signal, timeout: ASK_TIMEOUT_MS },
+      );
+      approved = res.action === "accept" && res.content?.["approve"] === true;
+    } catch {
+      return fail(new UserError("Nothing was done: the question to the user got no answer. Tell the user, and try again only if they ask. confirm: true does not replace the question in this client."));
     }
+    return approved ? null : fail(new UserError("Nothing was done: the user did not approve this action. Do not retry unless they ask."));
+  }
+
+  /** Returns an error result to stop, or null to go on. `confirm: true` counts only when the client cannot ask the person. */
+  async function confirmed(given: boolean | undefined, what: string, signal: AbortSignal): Promise<ToolResult | null> {
+    if (canAsk()) return ask(what, signal);
+    if (given === true) return null;
     return fail(new UserError(`This needs the user's approval: ${what} Ask the user, then call again with confirm: true.`));
   }
 
@@ -224,7 +253,7 @@ export function registerTools(server: McpServer, sdk: Sdk, opts: ToolOptions = {
     {
       title: "List cloud servers",
       description: "List cloud servers. Read-only.",
-      inputSchema: { status: z.string().max(50).optional(), location: z.string().max(50).optional(), limit: z.number().int().min(1).max(100).optional() },
+      inputSchema: { status: z.string().max(50).optional(), location: z.string().max(50).optional().describe(LOCATIONS), limit: z.number().int().min(1).max(100).optional() },
       outputSchema: { servers: z.array(z.record(z.string(), z.unknown())) },
       annotations: { title: "List cloud servers", ...RO },
     },
@@ -247,13 +276,28 @@ export function registerTools(server: McpServer, sdk: Sdk, opts: ToolOptions = {
     "vm_catalog",
     {
       title: "Cloud server catalogue",
-      description: "List the plans, images and locations needed to order a cloud server with vm_create. Read-only.",
+      description: `List the plans with prices, the images and the locations for vm_create. Location codes are ${LOCATIONS}. Read-only.`,
       inputSchema: {},
       outputSchema: { plans: z.array(z.record(z.string(), z.unknown())), images: z.array(z.record(z.string(), z.unknown())), locations: z.array(z.record(z.string(), z.unknown())) },
       annotations: { title: "Cloud server catalogue", ...RO },
     },
     () => run(async () => ({ plans: await sdk.vms.plans(), images: await sdk.vms.images(), locations: await sdk.vms.locations() })),
   );
+
+  const { sshKeys } = sdk;
+  if (sshKeys) {
+    server.registerTool(
+      "ssh_key_list",
+      {
+        title: "List SSH keys",
+        description: "List the SSH keys saved in the account: id, name and fingerprint. vm_create takes the ids in sshKeyIds. Read-only.",
+        inputSchema: {},
+        outputSchema: { sshKeys: z.array(z.record(z.string(), z.unknown())) },
+        annotations: { title: "List SSH keys", ...RO },
+      },
+      () => run(async () => ({ sshKeys: (await sshKeys.list()).map(({ id, name, fingerprint, isDefault }) => ({ id, name, fingerprint, isDefault })) })),
+    );
+  }
 
   server.registerTool(
     "account_balance",
@@ -377,13 +421,13 @@ export function registerTools(server: McpServer, sdk: Sdk, opts: ToolOptions = {
       outputSchema: { id: z.string(), status: z.string() },
       annotations: { title: "Kill a sandbox", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     },
-    async (a) => {
+    async (a, { signal }) => {
       try {
         const s = await sdk.sandboxes.get(a.id);
         if (!opts.allowAll && s.metadata?.["source"] !== "mcp") {
           return fail(new UserError("Refusing to kill a sandbox that was not created through this server. The operator can set VMAREA_MCP_ALLOW_ALL=1 to allow it."));
         }
-        const stop = await confirmed(a.confirm, `Kill sandbox ${a.id} (${s.status}) and delete its files permanently.`);
+        const stop = await confirmed(a.confirm, `Kill sandbox ${a.id} (${s.status}) and delete its files permanently.`, signal);
         if (stop) return stop;
         await sdk.sandboxes.kill(a.id);
         return ok({ id: a.id, status: "killed" });
@@ -397,29 +441,49 @@ export function registerTools(server: McpServer, sdk: Sdk, opts: ToolOptions = {
     "vm_create",
     {
       title: "Create a cloud server",
-      description: `Order a cloud server. This charges the first billing period from the balance and renews it until cancelled. Needs the user's approval. On a personal account, first ask the person whether they agree to this: "${START_NOW.sentence}" (${START_NOW_MEANING}). Set startNow to true only after they agreed; business accounts leave it out. Use vm_catalog for plan codes, image ids and locations. Linux servers need at least one sshKeyIds entry (keys are added in the dashboard).`,
+      description: `Order a cloud server. This charges the first billing period from the balance and renews it until cancelled. Needs the user's approval: the client asks the user, or, if it cannot, the first call orders nothing and returns the exact plan, location, price and an approvalCode. Show these to the user, and only after a clear yes call again with the same values, confirm: true and that code. On a personal account, first ask the person whether they agree to this: "${START_NOW.sentence}" (${START_NOW_MEANING}). Set startNow to true only after they agreed; business accounts leave it out. Use vm_catalog for plan codes and image ids. The location is ${LOCATIONS}. This tool orders Linux servers, with at least one id from ssh_key_list in sshKeyIds. If the list is empty, the user adds a key at https://app.vmarea.com/cloud-vms/ssh-keys. Windows servers are ordered in the dashboard.`,
       inputSchema: {
         name: z.string().min(1).max(63),
         planCode: z.string().min(1).max(64),
-        location: z.string().min(1).max(64),
+        location: z.string().min(1).max(64).describe(LOCATIONS),
         imageId: z.string().min(1).max(64),
         sshKeyIds: z.array(z.string().max(64)).max(20).optional(),
         hostname: z.string().max(253).optional(),
         startNow: z.boolean().optional().describe(`Personal accounts: true only when the person agreed. ${START_NOW_MEANING}.`),
         confirm,
+        approvalCode: z.string().max(20).optional().describe("The code from the first call. Only for clients that cannot show a question, together with confirm: true"),
       },
       outputSchema: { server: z.record(z.string(), z.unknown()), action: z.record(z.string(), z.unknown()) },
       annotations: { title: "Create a cloud server", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
-    async ({ confirm: given, startNow, ...params }) => {
+    async ({ confirm: given, approvalCode, startNow, ...params }, { signal }) => {
       try {
         // An API without this field, or a key that cannot read it, leaves the decision to the order itself.
         const consent = await sdk.billing.status().then((s) => s.startNow, () => undefined);
         if (consent?.applies && !startNow) return fail(new UserError(START_NOW_NEEDED));
-        const price = (await sdk.vms.plans()).find((p) => p.code === params.planCode);
-        const cost = price ? ` Plan ${price.code}: ${JSON.stringify(price.price ?? price)}.` : "";
-        const stop = await confirmed(given, `Order cloud server "${params.name}" (plan ${params.planCode}, ${params.location}). The first period is charged now and it renews until cancelled.${cost}${startNow ? ` You agree: "${START_NOW.sentence}"` : ""}`);
-        if (stop) return stop;
+        const [plans, images] = await Promise.all([sdk.vms.plans(), sdk.vms.images()]);
+        const plan = plans.find((p) => p.code === params.planCode);
+        if (!plan) return fail(new UserError(`Nothing was ordered. There is no plan "${params.planCode}". Use a plan code from vm_catalog.`));
+        const places = plan.locations.filter((l) => l.available).map((l) => l.code);
+        if (!places.includes(params.location)) {
+          return fail(new UserError(`Nothing was ordered. Plan ${plan.code} is not available in "${params.location}". Available now: ${places.join(", ") || "nowhere"}.`));
+        }
+        const image = images.find((i) => i.id === params.imageId);
+        if (!image) return fail(new UserError(`Nothing was ordered. There is no image with the id "${params.imageId}". Use an image id from vm_catalog.`));
+        const price = formatMoney(plan.price);
+        const what = `Order cloud server "${params.name}": plan ${plan.code} (${plan.vcpu} vCPU, ${plan.memoryMib} MiB memory, ${plan.diskGb} GB disk), image ${image.version && !image.name.includes(image.version) ? `${image.name} ${image.version}` : image.name}, location ${params.location}, ${price} per month. The first month is charged now and it renews every month until cancelled.${startNow ? ` You agree: "${START_NOW.sentence}"` : ""}`;
+        if (canAsk()) {
+          const stop = await ask(what, signal);
+          if (stop) return stop;
+        } else {
+          const { name, planCode, location, imageId, sshKeyIds, hostname } = params;
+          const details = JSON.stringify([opts.caller ?? "", name, planCode, location, imageId, sshKeyIds ?? [], hostname ?? null, startNow === true, price]);
+          const accepted = approvalCode !== undefined && approvals.redeem(details, approvalCode) && given === true;
+          if (!accepted) {
+            const why = approvalCode === undefined ? "" : "The code was not accepted: it is wrong, older than 10 minutes, already used, or something in the order or its price changed. ";
+            return fail(new UserError(`Nothing was ordered. ${why}This needs the user's approval: ${what} Show the user the plan, the location and the price, and wait for a clear yes. Then call again with the same values, confirm: true and approvalCode: "${approvals.issue(details)}". The code works once, for 10 minutes.`));
+          }
+        }
         const out = await sdk.vms.create({ ...params, ...(startNow ? { startNow: { wordingVersion: START_NOW.wordingVersion } } : {}) });
         return ok({ server: out.vm, action: out.action });
       } catch (e) {
@@ -437,10 +501,10 @@ export function registerTools(server: McpServer, sdk: Sdk, opts: ToolOptions = {
       outputSchema: { server: z.record(z.string(), z.unknown()), action: z.record(z.string(), z.unknown()) },
       annotations: { title: "Start, stop or restart a cloud server", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     },
-    async (a) => {
+    async (a, { signal }) => {
       try {
         if (a.action !== "start") {
-          const stop = await confirmed(a.confirm, `${a.action === "stop" ? "Stop" : "Restart"} cloud server ${a.id}. Running work is interrupted.`);
+          const stop = await confirmed(a.confirm, `${a.action === "stop" ? "Stop" : "Restart"} cloud server ${a.id}. Running work is interrupted.`, signal);
           if (stop) return stop;
         }
         const out = await sdk.vms[a.action](a.id);

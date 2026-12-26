@@ -3,7 +3,7 @@
   "name": "com.vmarea/mcp",
   "title": "VMArea",
   "description": "Run code in sandboxes, check CI, manage cloud servers and read your VMArea balance.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "websiteUrl": "https://docs.vmarea.com",
   "repository": { "url": "https://github.com/VMArea/mcp-server", "source": "github" },
   "packages": [
@@ -11,10 +11,10 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@vmarea/mcp",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "transport": { "type": "stdio" },
       "environmentVariables": [
-        { "name": "VMAREA_API_KEY", "description": "VMArea API key. Give it only the scopes the agent needs.", "isRequired": true, "isSecret": true },
+        { "name": "VMAREA_API_KEY", "description": "VMArea API key, from https://app.vmarea.com/api-keys. Give it only the scopes the agent needs.", "isRequired": true, "isSecret": true },
         { "name": "VMAREA_API_URL", "description": "API base URL.", "default": "https://api.vmarea.com/v1" },
         { "name": "VMAREA_MCP_READ_ONLY", "description": "Set to 1 to register only the read tools.", "choices": ["0", "1"], "default": "0" },
         { "name": "VMAREA_MCP_ALLOW_ALL", "description": "Set to 1 to let sandbox_kill stop sandboxes this server did not create.", "choices": ["0", "1"], "default": "0" }

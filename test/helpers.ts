@@ -3,13 +3,13 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { type ClientCapabilities, ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { createMcpServer } from "../src/server.js";
 import type { Sdk, ToolOptions } from "../src/tools.js";
 
-export async function connect(sdk: Partial<Sdk>, opts: ToolOptions = {}, elicit?: (message: string) => { action: "accept" | "decline" | "cancel"; approve?: boolean }) {
+export async function connect(sdk: Partial<Sdk>, opts: ToolOptions = {}, elicit?: (message: string) => { action: "accept" | "decline" | "cancel"; approve?: boolean }, capabilities: ClientCapabilities = elicit ? { elicitation: {} } : {}) {
   const server = createMcpServer(sdk as Sdk, opts);
-  const client = new Client({ name: "test", version: "0" }, { capabilities: elicit ? { elicitation: {} } : {} });
+  const client = new Client({ name: "test", version: "0" }, { capabilities });
   if (elicit) {
     client.setRequestHandler(ElicitRequestSchema, (req) => {
       const r = elicit(req.params.message);

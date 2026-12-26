@@ -1,13 +1,15 @@
 // Builds the MCP server and runs it over stdio or streamable HTTP (stateless, one POST endpoint at /mcp).
+import { createHash } from "node:crypto";
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from "node:http";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { Approvals } from "./approvals.js";
 import { VERSION } from "./version.js";
 import { type Sdk, type ToolOptions, registerTools } from "./tools.js";
 
 export function createMcpServer(sdk: Sdk, opts: ToolOptions = {}): McpServer {
-  const server = new McpServer({ name: "vmarea", version: VERSION }, { instructions: "Tools for VMArea sandboxes, cloud servers, CI and the account balance. Actions that cost money or destroy data need the user's approval." });
+  const server = new McpServer({ name: "vmarea", version: VERSION }, { instructions: "Tools for VMArea sandboxes, cloud servers, CI and the account balance. Actions that cost money or destroy data need the user's approval. Never answer for the user." });
   registerTools(server, sdk, opts);
   return server;
 }
@@ -55,6 +57,7 @@ async function readBody(req: IncomingMessage, limit: number): Promise<unknown> {
 export function runHttp(getSdk: (authorization: string | undefined) => Sdk, opts: HttpOptions = {}): Promise<Server> {
   const allowed = new Set(opts.allowedOrigins ?? []);
   const limit = opts.maxBodyBytes ?? 1024 * 1024;
+  const approvals = new Approvals();
   const http = createServer((req, res) => {
     void (async () => {
       if (req.url?.split("?")[0] !== "/mcp") return void res.writeHead(404).end();
@@ -65,7 +68,7 @@ export function runHttp(getSdk: (authorization: string | undefined) => Sdk, opts
       try {
         sdk = getSdk(req.headers.authorization);
       } catch {
-        return json(res, 401, rpcError(-32001, "Missing or invalid Authorization: Bearer <VMAREA_API_KEY>"), { "WWW-Authenticate": "Bearer" });
+        return json(res, 401, rpcError(-32001, "Missing or invalid Authorization: Bearer <API key>"), { "WWW-Authenticate": "Bearer" });
       }
       let body: unknown;
       try {
@@ -75,7 +78,7 @@ export function runHttp(getSdk: (authorization: string | undefined) => Sdk, opts
         if (status === 413) res.once("finish", () => req.destroy());
         return json(res, status, rpcError(status === 413 ? -32000 : -32700, status === 413 ? "Request body too large" : "Parse error"), status === 413 ? { Connection: "close" } : {});
       }
-      const server = createMcpServer(sdk, opts);
+      const server = createMcpServer(sdk, { ...opts, approvals, caller: createHash("sha256").update(req.headers.authorization ?? "").digest("hex") });
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       res.on("close", () => {
         void transport.close();

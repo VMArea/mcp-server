@@ -1,9 +1,15 @@
-// Tool definitions and behaviour with a mock SDK over an in-memory MCP connection: schemas, annotations, error results, confirmation and read-only mode.
+// Tool definitions and behaviour with a mock SDK over an in-memory MCP connection: schemas, annotations, error results, approvals and read-only mode.
 import { ConsentRequiredError, VMAreaError } from "@vmarea/sdk";
 import { describe, expect, it, vi } from "vitest";
+import { Approvals } from "../src/approvals.js";
+import { formatMoney, type ToolOptions } from "../src/tools.js";
 import { connect, text } from "./helpers.js";
 
 const sandbox = { id: "sbx1", status: "running", metadata: { source: "mcp" }, previewUrlTemplate: "https://{port}-sbx1.vmarea.app", hourlyRate: { currency: "USD", amount: "0.12" }, agentToken: "tok-secret" };
+const plan = { code: "vm.small", vcpu: 2, memoryMib: 4096, diskGb: 60, price: { currency: "USD", amountMinor: "900" }, locations: [{ code: "de-germany", available: true }, { code: "united-states-ny", available: true }] };
+const catalog = () => ({ plans: vi.fn().mockResolvedValue([plan]), images: vi.fn().mockResolvedValue([{ id: "img", name: "Ubuntu", version: "24.04" }]) });
+const order = { name: "web", planCode: "vm.small", location: "de-germany", imageId: "img" };
+const codeIn = (r: unknown): string => /approvalCode: "([A-Z0-9]{6})"/.exec(text(r))![1]!;
 const apiError = (status: number, code: string, message: string) => Object.assign(new VMAreaError(message), { status, code, requestId: "req_9" });
 
 describe("tool list", () => {
@@ -161,19 +167,50 @@ describe("confirmation", () => {
     expect((await c2.callTool({ name: "sandbox_kill", arguments: { id: "x", confirm: true } })).isError).toBeFalsy();
   });
 
-  it("vm_create states the cost and needs approval; vm_power start does not, stop does", async () => {
-    const create = vi.fn().mockResolvedValue({ vm: { id: "vm1" }, action: { id: "a1" } });
-    const plans = vi.fn().mockResolvedValue([{ code: "vm.small", price: { amountMinor: "900" } }]);
+  it.each([
+    ["declines", () => ({ action: "decline" as const })],
+    ["cancels", () => ({ action: "cancel" as const })],
+    ["accepts without approving", () => ({ action: "accept" as const, approve: false })],
+  ])("with elicitation, asks even when the model sends confirm: true, and stops when the user %s", async (_name, answer) => {
+    const k = kill();
+    const stop = vi.fn();
+    const asked: string[] = [];
+    const { client } = await connect({ sandboxes: { get: get(), kill: k } as never, vms: { stop } as never }, {}, (m) => (asked.push(m), answer()));
+    expect((await client.callTool({ name: "sandbox_kill", arguments: { id: "sbx1", confirm: true } })).isError).toBe(true);
+    expect((await client.callTool({ name: "vm_power", arguments: { id: "vm1", action: "stop", confirm: true } })).isError).toBe(true);
+    expect(asked).toHaveLength(2);
+    expect(k).not.toHaveBeenCalled();
+    expect(stop).not.toHaveBeenCalled();
+  });
+
+  it("a question that fails on the way stops the action and never falls back to the flag", async () => {
+    const k = kill();
+    const create = vi.fn();
+    const sdk = { sandboxes: { get: get(), kill: k } as never, vms: { create, ...catalog() } as never, billing: { status: vi.fn().mockResolvedValue({}) } as never };
+    const { client } = await connect(sdk, {}, () => {
+      throw new Error("the dialog broke");
+    });
+    const r = await client.callTool({ name: "sandbox_kill", arguments: { id: "sbx1", confirm: true } });
+    expect(r.isError).toBe(true);
+    expect(text(r)).toContain("Nothing was done");
+    const o = await client.callTool({ name: "vm_create", arguments: { ...order, confirm: true } });
+    expect(o.isError).toBe(true);
+    expect(text(o)).not.toContain("approvalCode");
+    expect(k).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("a client that can only open links cannot show the question, so the flag counts", async () => {
+    const k = kill();
+    const { client } = await connect({ sandboxes: { get: get(), kill: k } as never }, {}, undefined, { elicitation: { url: {} } });
+    expect((await client.callTool({ name: "sandbox_kill", arguments: { id: "sbx1", confirm: true } })).isError).toBeFalsy();
+    expect(k).toHaveBeenCalledTimes(1);
+  });
+
+  it("vm_power start needs no approval, stop does", async () => {
     const start = vi.fn().mockResolvedValue({ vm: { id: "vm1" }, action: { id: "a2" } });
     const stop = vi.fn().mockResolvedValue({ vm: { id: "vm1" }, action: { id: "a3" } });
-    const { client } = await connect({ vms: { create, plans, start, stop } as never, billing: { status: vi.fn().mockResolvedValue({}) } as never });
-    const args = { name: "web", planCode: "vm.small", location: "fra", imageId: "img" };
-    const first = await client.callTool({ name: "vm_create", arguments: args });
-    expect(first.isError).toBe(true);
-    expect(text(first)).toContain("900");
-    expect(create).not.toHaveBeenCalled();
-    expect((await client.callTool({ name: "vm_create", arguments: { ...args, confirm: true } })).isError).toBeFalsy();
-    expect(create).toHaveBeenCalledWith(args);
+    const { client } = await connect({ vms: { start, stop } as never });
     expect((await client.callTool({ name: "vm_power", arguments: { id: "vm1", action: "start" } })).isError).toBeFalsy();
     expect((await client.callTool({ name: "vm_power", arguments: { id: "vm1", action: "stop" } })).isError).toBe(true);
     expect(stop).not.toHaveBeenCalled();
@@ -181,12 +218,117 @@ describe("confirmation", () => {
   });
 });
 
+describe("orders", () => {
+  const setup = async (opts: ToolOptions = {}, elicit?: Parameters<typeof connect>[2]) => {
+    const create = vi.fn().mockResolvedValue({ vm: { id: "vm1" }, action: { id: "a1" } });
+    const vms = { create, ...catalog() };
+    const { client } = await connect({ vms: vms as never, billing: { status: vi.fn().mockResolvedValue({}) } as never }, opts, elicit);
+    return { create, vms, call: (args: object) => client.callTool({ name: "vm_create", arguments: { ...order, ...args } }) };
+  };
+
+  it("with elicitation, shows plan, image, location and price, and orders only after a yes", async () => {
+    const asked: string[] = [];
+    const yes = await setup({}, (m) => (asked.push(m), { action: "accept", approve: true }));
+    expect((await yes.call({})).isError).toBeFalsy();
+    for (const part of ["vm.small", "Ubuntu 24.04", "de-germany", "9.00 USD per month"]) expect(asked[0]).toContain(part);
+    expect(yes.create).toHaveBeenCalledWith(order);
+    const no = await setup({}, () => ({ action: "decline" }));
+    expect((await no.call({ confirm: true, approvalCode: "AAAAAA" })).isError).toBe(true);
+    expect(no.create).not.toHaveBeenCalled();
+  });
+
+  it("without elicitation, the first call quotes and the code from it orders once", async () => {
+    const { create, call } = await setup();
+    const first = await call({ confirm: true });
+    expect(first.isError).toBe(true);
+    for (const part of ["Nothing was ordered", "vm.small", "Ubuntu 24.04", "de-germany", "9.00 USD per month"]) expect(text(first)).toContain(part);
+    expect(create).not.toHaveBeenCalled();
+    const approvalCode = codeIn(first);
+    expect((await call({ confirm: true, approvalCode })).isError).toBeFalsy();
+    expect(create).toHaveBeenCalledExactlyOnceWith(order);
+    const again = await call({ confirm: true, approvalCode });
+    expect(again.isError).toBe(true);
+    expect(text(again)).toContain("already used");
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  it("two calls at the same time with one code order once", async () => {
+    const { create, call } = await setup();
+    const approvalCode = codeIn(await call({}));
+    const both = await Promise.all([call({ confirm: true, approvalCode }), call({ confirm: true, approvalCode })]);
+    expect(both.filter((r) => !r.isError)).toHaveLength(1);
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["another plan name", { name: "other" }],
+    ["another location", { location: "united-states-ny" }],
+    ["an SSH key", { sshKeyIds: ["key_1"] }],
+    ["another host name", { hostname: "h.example" }],
+    ["the start-now consent", { startNow: true }],
+  ])("a code does not work with %s", async (_name, change) => {
+    const { create, call } = await setup();
+    const approvalCode = codeIn(await call({}));
+    expect((await call({ ...change, confirm: true, approvalCode })).isError).toBe(true);
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("needs the code and confirm: true together, and a wrong code uses up the right one", async () => {
+    const { create, call } = await setup();
+    expect((await call({ approvalCode: codeIn(await call({})) })).isError).toBe(true);
+    const right = codeIn(await call({}));
+    expect((await call({ confirm: true, approvalCode: "WRONG0" })).isError).toBe(true);
+    expect((await call({ confirm: true, approvalCode: right })).isError).toBe(true);
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("asks again when the price changed or 10 minutes passed", async () => {
+    let now = 0;
+    const { create, vms, call } = await setup({ approvals: new Approvals(() => now) });
+    const old = codeIn(await call({}));
+    now = 10 * 60_000;
+    expect((await call({ confirm: true, approvalCode: old })).isError).toBe(true);
+    const before = codeIn(await call({}));
+    vms.plans.mockResolvedValue([{ ...plan, price: { currency: "USD", amountMinor: "1200" } }]);
+    const r = await call({ confirm: true, approvalCode: before });
+    expect(r.isError).toBe(true);
+    expect(text(r)).toContain("12.00 USD");
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("a code belongs to one caller", async () => {
+    const approvals = new Approvals();
+    const a = await setup({ approvals, caller: "a" });
+    const b = await setup({ approvals, caller: "b" });
+    const approvalCode = codeIn(await a.call({}));
+    expect((await b.call({ confirm: true, approvalCode })).isError).toBe(true);
+    expect((await a.call({ confirm: true, approvalCode })).isError).toBeFalsy();
+  });
+
+  it.each([
+    ["location", { location: "fra" }, "de-germany, united-states-ny"],
+    ["plan", { planCode: "vm.none" }, "vm_catalog"],
+    ["image", { imageId: "ubuntu" }, "vm_catalog"],
+  ])("an unknown %s orders nothing and says where the right values are", async (_name, change, expected) => {
+    const { create, call } = await setup();
+    const r = await call({ ...change, confirm: true });
+    expect(r.isError).toBe(true);
+    expect(text(r)).toContain(expected);
+    expect(text(r)).not.toContain("approvalCode");
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("formats minor units exactly", () => {
+    expect([["5", "0.05"], ["99", "0.99"], ["400", "4.00"], ["123456789012345678", "1234567890123456.78"]].map(([m]) => formatMoney({ currency: "EUR", amountMinor: m! }))).toEqual(["0.05 EUR", "0.99 EUR", "4.00 EUR", "1234567890123456.78 EUR"]);
+  });
+});
+
 describe("start now", () => {
-  const args = { name: "web", planCode: "vm.small", location: "fra", imageId: "img", confirm: true };
+  const args = { ...order, confirm: true };
   const version = "start-now-2027-01";
   const vmSdk = (status: () => Promise<unknown>, create = vi.fn().mockResolvedValue({ vm: { id: "vm1" }, action: { id: "a1" } })) => ({
     create,
-    sdk: { vms: { create, plans: vi.fn().mockResolvedValue([]) } as never, billing: { status } as never },
+    sdk: { vms: { create, ...catalog() } as never, billing: { status } as never },
   });
   const personal = () => Promise.resolve({ startNow: { applies: true, wordingVersion: version } });
   const refusal = (wordingVersion: string) => new ConsentRequiredError(422, { error: { code: "consent_required", message: "m", details: { reason: "start_now", wordingVersion } } });
@@ -212,7 +354,7 @@ describe("start now", () => {
     const { create, sdk } = vmSdk(personal);
     let asked = "";
     const { client } = await connect(sdk, {}, (message) => ((asked = message), { action: "accept", approve: true }));
-    const r = await client.callTool({ name: "vm_create", arguments: { ...args, confirm: undefined, startNow: true } });
+    const r = await client.callTool({ name: "vm_create", arguments: { ...args, startNow: true } });
     expect(r.isError).toBeFalsy();
     expect(asked).toContain("Start now. If I cancel within 14 days, I pay for the days used.");
     expect(create).toHaveBeenCalledWith(expect.objectContaining({ startNow: { wordingVersion: version } }));
@@ -224,7 +366,7 @@ describe("start now", () => {
     ["a key that cannot read the status", () => Promise.reject(new VMAreaError("no"))],
   ])("orders without it for %s", async (_name, status) => {
     const { create, sdk } = vmSdk(status);
-    const { client } = await connect(sdk);
+    const { client } = await connect(sdk, {}, () => ({ action: "accept", approve: true }));
     expect((await client.callTool({ name: "vm_create", arguments: args })).isError).toBeFalsy();
     expect(create.mock.calls[0]![0]).not.toHaveProperty("startNow");
   });
@@ -234,7 +376,7 @@ describe("start now", () => {
     ["start-now-2030-01", "update @vmarea/mcp"],
   ])("explains consent_required from the order (%s)", async (wording, expected) => {
     const { sdk } = vmSdk(() => Promise.resolve({}), vi.fn().mockRejectedValue(refusal(wording)));
-    const { client } = await connect(sdk);
+    const { client } = await connect(sdk, {}, () => ({ action: "accept", approve: true }));
     const r = await client.callTool({ name: "vm_create", arguments: args });
     expect(r.isError).toBe(true);
     expect(text(r)).toContain(expected);

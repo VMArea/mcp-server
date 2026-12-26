@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0
+
+- When the client can show a question, the person is always asked. `confirm: true` from the model is ignored there, and a question that is declined or fails stops the action. Before, the flag skipped the question.
+- When the client cannot, `vm_create` needs two calls. The first orders nothing and returns the plan, image, location, price and an `approvalCode` for exactly these values. The second call must carry it. The code works once, for 10 minutes. An agent that sent only `confirm: true` now gets the quote first.
+- `vm_create` checks the plan, image and location against the catalogue before it asks, and says which values are valid.
+- New tool `ssh_key_list`.
+- A clearer message when `VMAREA_API_KEY` is not set, also when a client passes `${VMAREA_API_KEY}` unexpanded.
+- Location codes in the tool descriptions are `de-germany` and `united-states-ny`.
+- For library users: `createSdk` builds the client with the SSH key list, and the option `noElicitation` is gone.
+
 ## 0.2.0
 
 - `vm_create` takes `startNow`. On a personal account the assistant asks the person first: they agree that the service starts now and that they pay for the days used if they cancel within 14 days. Without it nothing is ordered and the tool says what to ask.
