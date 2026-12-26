@@ -7,6 +7,10 @@
 - New `hosted` option for servers that sign people in: tools follow the connection's scopes, sandboxes are limited to the ones it created, and orders, stops and restarts are confirmed on a page. New tool `request_status` there.
 - For library users: `createMcpHandler` is exported, `runStdio` returns a handle with `close()` instead of the server, and `fail` takes a `hosted` flag.
 
+## 0.3.1
+
+- New README. No code changes.
+
 ## 0.3.0
 
 - When the client can show a question, the person is always asked. `confirm: true` from the model is ignored there, and a question that is declined or fails stops the action. Before, the flag skipped the question.
