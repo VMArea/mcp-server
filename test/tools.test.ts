@@ -26,6 +26,7 @@ describe("tool list", () => {
       expect(t.outputSchema?.type).toBe("object");
       expect(t.annotations?.readOnlyHint).toBeDefined();
       expect(t.annotations?.openWorldHint).toBeDefined();
+      expect(t.annotations?.destructiveHint).toBeDefined();
     }
     const by = Object.fromEntries(tools.map((t) => [t.name, t.annotations!]));
     for (const read of ["sandbox_list", "sandbox_get", "sandbox_file_read", "sandbox_file_list", "sandbox_preview_url", "template_list", "ci_jobs_list", "ci_usage", "vm_list", "vm_get", "vm_catalog", "account_balance"]) {

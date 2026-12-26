@@ -171,7 +171,7 @@ const REQUEST_STATES: Record<RequestAnswer["state"], (r: RequestAnswer) => strin
   failed: (r) => `The request failed${r.errorCode ? ` (${r.errorCode})` : ""}. Check the server list before trying again.`,
 };
 
-const RO = { readOnlyHint: true, openWorldHint: false } as const;
+const RO = { readOnlyHint: true, destructiveHint: false, openWorldHint: false } as const;
 
 export function registerTools(server: McpServer, sdk: Sdk, opts: ToolOptions = {}): void {
   const { hosted } = opts;
